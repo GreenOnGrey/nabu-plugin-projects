@@ -1,0 +1,21 @@
+id: projects
+name: Projects
+version: 0.1.0
+apiVersion: "1"
+ui:
+  entry: /plugins/projects/ui/remoteEntry.js
+  uiKit: 1.46.0
+  sections:
+    - { key: projects, labelKey: nav.projects, icon: folder, order: 40 }
+  chatNav:
+    - { key: projects, export: ./chat-nav, labelKey: nav.projects, before: topics }
+  chatContext:
+    - { key: project-context, export: ./chat-context }
+  adminSections:
+    - { key: projects-admin, labelKey: admin.projects.title, icon: folder }
+mcp: { url: /mcp }
+jobKinds:
+  - { kind: projects.stats_snapshot, timeoutSec: 300, maxAttempts: 3 }
+lifecycle: { userData: true }
+agentPrompt: |
+  В темах проектов используй project_info, чтобы увидеть файлы и права, и project_memory_search перед работой с памятью проекта. Сохраняй устойчивые решения и договорённости через project_memory_add или project_memory_update, не дублируя существующие факты.

@@ -1,0 +1,12 @@
+.prj-page{max-width:960px;margin:0 auto;padding:24px}
+.prj-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.prj-head h1{font-size:22px;margin:0}
+.prj-create{display:flex;gap:8px;margin-left:auto}
+.prj-input{border:1px solid var(--border-strong);border-radius:var(--r-m);height:var(--ctl-m);padding:0 10px;background:var(--surface);color:var(--text);font:inherit}
+.prj-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.prj-item{width:100%;display:flex;align-items:center;gap:8px;justify-content:space-between;padding:12px 14px;border:1px solid var(--border);border-radius:var(--r-m);background:var(--surface);color:var(--text);cursor:pointer}
+.prj-dot{width:7px;height:7px;border-radius:50%;background:var(--violet)}
+.prj-muted{color:var(--muted)}
+.prj-error{color:var(--red)}
+.prj-nav-link{border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer}
+.prj-context{font-size:12px;color:var(--muted)}

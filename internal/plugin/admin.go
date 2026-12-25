@@ -1,0 +1,166 @@
+package plugin
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+type Settings struct {
+	MaxProjects               int  `json:"maxProjects"`
+	MaxActiveTopicsPerProject int  `json:"maxActiveTopicsPerProject"`
+	MountingEnabled           bool `json:"mountingEnabled"`
+	FullAccessEnabled         bool `json:"fullAccessEnabled"`
+}
+
+func (s *Server) registerSettingsRoutes(r chi.Router) {
+	r.Get("/settings", s.requireAdmin(s.getSettings))
+	r.Put("/settings", s.requireAdmin(s.putSettings))
+	r.Get("/stats", s.requireAdmin(s.getStats))
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !hasScope(claimsFrom(r.Context()), "admin") {
+			errJSON(w, http.StatusForbidden, "forbidden", "administrator role is required")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	var st Settings
+	err := s.pool.QueryRow(r.Context(), `SELECT max_projects, max_active_topics, mounting_enabled, full_access_enabled
+		FROM project_settings WHERE id = 1`).Scan(&st.MaxProjects, &st.MaxActiveTopicsPerProject, &st.MountingEnabled, &st.FullAccessEnabled)
+	if err != nil {
+		errJSON(w, http.StatusInternalServerError, "internal_error", "settings unavailable")
+		return
+	}
+	writeJSON(w, st)
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	var st Settings
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&st); err != nil {
+		errJSON(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	if st.MaxProjects < 1 || st.MaxProjects > 200 || st.MaxActiveTopicsPerProject < 1 || st.MaxActiveTopicsPerProject > 100 {
+		errJSON(w, http.StatusUnprocessableEntity, "invalid_settings", "settings are out of range")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `UPDATE project_settings SET max_projects = $1, max_active_topics = $2,
+		mounting_enabled = $3, full_access_enabled = $4, updated_at = now() WHERE id = 1`,
+		st.MaxProjects, st.MaxActiveTopicsPerProject, st.MountingEnabled, st.FullAccessEnabled)
+	if err != nil {
+		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to save settings")
+		return
+	}
+	writeJSON(w, st)
+}
+
+type StatsPoint struct {
+	Day           string `json:"day"`
+	ProjectsCount int    `json:"projectsCount"`
+	BytesUsed     int64  `json:"bytesUsed"`
+}
+
+type Stats struct {
+	Days    int          `json:"days"`
+	Points  []StatsPoint `json:"points"`
+	Current StatsPoint   `json:"current"`
+	Users   []any        `json:"users"`
+}
+
+func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	switch r.URL.Query().Get("days") {
+	case "90":
+		days = 90
+	case "365":
+		days = 365
+	}
+	rows, err := s.pool.Query(r.Context(), `SELECT day::text, projects_count, bytes_used FROM project_stats_daily
+		WHERE day >= current_date - $1::int ORDER BY day`, days)
+	if err != nil {
+		errJSON(w, http.StatusServiceUnavailable, "stats_unavailable", "statistics are unavailable")
+		return
+	}
+	defer rows.Close()
+	points := make([]StatsPoint, 0)
+	for rows.Next() {
+		var p StatsPoint
+		if err := rows.Scan(&p.Day, &p.ProjectsCount, &p.BytesUsed); err != nil {
+			errJSON(w, http.StatusServiceUnavailable, "stats_unavailable", "statistics are unavailable")
+			return
+		}
+		points = append(points, p)
+	}
+	var current StatsPoint
+	current.Day = time.Now().UTC().Format("2006-01-02")
+	_ = s.pool.QueryRow(r.Context(), `SELECT count(*) FROM projects`).Scan(&current.ProjectsCount)
+	writeJSON(w, Stats{Days: days, Points: points, Current: current, Users: []any{}})
+}
+
+func (s *Server) JobHTTP(w http.ResponseWriter, r *http.Request) {
+	if chi.URLParam(r, "kind") == "projects.stats_snapshot" {
+		var count int
+		if err := s.pool.QueryRow(r.Context(), `SELECT count(*) FROM projects`).Scan(&count); err == nil {
+			_, _ = s.pool.Exec(r.Context(), `INSERT INTO project_stats_daily (day, projects_count, bytes_used)
+				VALUES (current_date - 1, $1, 0) ON CONFLICT (day) DO UPDATE SET projects_count = EXCLUDED.projects_count`, count)
+			_, _ = s.pool.Exec(r.Context(), `DELETE FROM project_stats_daily WHERE day < current_date - 365`)
+		}
+	}
+	s.jobsOK.Add(1)
+	writeJSON(w, map[string]any{"status": "ok"})
+}
+
+func (s *Server) EventsHTTP(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Type   string `json:"type"`
+		UserID string `json:"userId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		errJSON(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	if in.Type == "user.purged" {
+		if uid, err := uuid.Parse(in.UserID); err == nil {
+			_, _ = s.pool.Exec(r.Context(), `DELETE FROM projects WHERE user_id = $1`, uid)
+		}
+	}
+	writeJSON(w, map[string]any{"status": "ok"})
+}
+
+func (s *Server) MCPHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+		return
+	}
+	respID := req.ID
+	switch req.Method {
+	case "initialize":
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": respID, "result": map[string]any{
+			"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{"name": "projects", "version": s.cfg.Version},
+		}})
+	case "tools/list":
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": respID, "result": map[string]any{"tools": []map[string]any{
+			{"name": "project_info", "description": "Show the current project, mount mode and files with read-only flags"},
+			{"name": "project_memory_search", "description": "Full-text search of project facts"},
+			{"name": "project_memory_add", "description": "Add a project fact"},
+			{"name": "project_memory_update", "description": "Update a project fact with version check"},
+		}}})
+	default:
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": respID, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "unsupported method in initial scaffold"}}}})
+	}
+}
