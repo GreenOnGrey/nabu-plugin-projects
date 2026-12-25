@@ -66,6 +66,7 @@ func currentUser(ctx context.Context) (uuid.UUID, error) {
 }
 
 func (s *Server) registerProjectRoutes(r chi.Router) {
+	r.Get("/limits", s.getLimits)
 	r.Get("/projects", s.listProjects)
 	r.Post("/projects", s.createProject)
 	r.Get("/projects/{id}", s.getProject)
@@ -78,6 +79,19 @@ func (s *Server) registerProjectRoutes(r chi.Router) {
 	r.Get("/projects/{id}/topics", s.listTopics)
 	r.Post("/projects/{id}/topics", s.createTopic)
 	r.Delete("/projects/{id}/topics/{topicId}", s.deleteTopic)
+}
+
+func (s *Server) getLimits(w http.ResponseWriter, r *http.Request) {
+	if _, err := currentUser(r.Context()); err != nil {
+		errJSON(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	st, err := s.getSettingsData(r.Context())
+	if err != nil {
+		errJSON(w, http.StatusInternalServerError, "internal_error", "settings unavailable")
+		return
+	}
+	writeJSON(w, map[string]any{"maxProjects": st.MaxProjects, "maxActiveTopicsPerProject": st.MaxActiveTopicsPerProject})
 }
 
 func (s *Server) projectByID(ctx context.Context, uid, id uuid.UUID) (*Project, error) {

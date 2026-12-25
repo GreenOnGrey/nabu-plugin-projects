@@ -86,6 +86,11 @@ export interface TreePage {
   totalFiles: number;
 }
 
+export interface Limits {
+  maxProjects: number;
+  maxActiveTopicsPerProject: number;
+}
+
 export interface Settings {
   maxProjects: number;
   maxActiveTopicsPerProject: number;

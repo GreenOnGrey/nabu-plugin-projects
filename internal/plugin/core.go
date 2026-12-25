@@ -106,6 +106,25 @@ func (s *Server) coreFileState(ctx context.Context, uid, pid uuid.UUID) (*coreFi
 	return &out, nil
 }
 
+func (s *Server) coreSetWorkspaceState(ctx context.Context, uid, pid uuid.UUID, mode, status string, pausedByAdmin bool) {
+	_, _ = s.coreDo(ctx, http.MethodPut, fmt.Sprintf("/internal/v1/projects/%s/workspace-state?userId=%s", pid, uid),
+		map[string]any{"mode": mode, "status": status, "pausedByAdmin": pausedByAdmin}, nil)
+}
+
+func (s *Server) coreStorageUsageByUser(ctx context.Context) map[string]int64 {
+	out := map[string]int64{}
+	var answer struct {
+		Users map[string]int64 `json:"users"`
+	}
+	if _, err := s.coreDo(ctx, http.MethodGet, "/internal/v1/projects/storage-usage/users", nil, &answer); err != nil {
+		return out
+	}
+	if answer.Users != nil {
+		return answer.Users
+	}
+	return out
+}
+
 func (s *Server) coreStorageUsage(ctx context.Context) (int64, error) {
 	var out struct {
 		BytesUsed int64 `json:"bytesUsed"`

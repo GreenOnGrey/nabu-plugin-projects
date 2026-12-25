@@ -63,10 +63,6 @@ async function scanLocal(dir: DirHandle, prefix = "", out = new Map<string, File
   for await (const entry of dir.values()) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.kind === "directory") {
-      if (entry.name === ".git" || entry.name === "node_modules") {
-        // Still synced when the folder is mounted explicitly, but skip huge dependency trees by default.
-        continue;
-      }
       await scanLocal(entry as unknown as DirHandle, path, out);
     } else if (entry.kind === "file" && entry.getFile) {
       try {

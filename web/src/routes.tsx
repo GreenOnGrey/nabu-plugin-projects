@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Loading } from "@green-on-grey/ui-kit";
+import { Button, Empty, Loading, Modal } from "@green-on-grey/ui-kit";
 import AdminPage from "./AdminPage";
 import ProjectPage from "./ProjectPage";
 import { ApiError, pluginCall, type PluginHostContext, type Project } from "./api";
@@ -15,6 +15,7 @@ function currentProjectId(): string | null {
 function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: string) => void }) {
   const [items, setItems] = useState<Project[]>([]);
   const [name, setName] = useState("");
+  const [modal, setModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -38,6 +39,7 @@ function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: st
     try {
       const created = await pluginCall<Project>(ctx, "POST", "/projects", { name });
       setName("");
+      setModal(false);
       onOpen(created.id);
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "create_failed");
@@ -48,17 +50,8 @@ function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: st
     <main className="prj-page">
       <header className="prj-head">
         <h1>Проекты</h1>
-        <div className="prj-create">
-          <input
-            className="prj-input"
-            value={name}
-            maxLength={80}
-            placeholder="Название проекта"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void create(); }}
-          />
-          <Button variant="primary" onClick={() => void create()} disabled={!name.trim()}>Создать</Button>
-        </div>
+        <span className="prj-grow" />
+        <Button variant="primary" onClick={() => { setError(null); setName(""); setModal(true); }}>+ Создать проект</Button>
       </header>
       {error && <p className="prj-error" role="alert">{error}</p>}
       {loading ? <Loading /> : items.length === 0 ? <Empty icon="box" title="Проектов пока нет" /> : (
@@ -72,6 +65,13 @@ function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: st
             </li>
           ))}
         </ul>
+      )}
+      {modal && (
+        <Modal title="Новый проект" onClose={() => setModal(false)} footer={<><Button onClick={() => setModal(false)}>Отмена</Button><Button variant="primary" onClick={() => void create()} disabled={!name.trim()}>Создать</Button></>}>
+          <label className="prj-label">Название</label>
+          <input className="prj-input prj-w100" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void create(); }} />
+          {error && <p className="prj-error">{error}</p>}
+        </Modal>
       )}
     </main>
   );

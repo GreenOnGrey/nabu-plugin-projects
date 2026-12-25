@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, FileTree, Loading, Modal, type FileTreeItem } from "@green-on-grey/ui-kit";
 import {
   ApiError, CORE_FILES, call, formatDate, pluginCall,
-  type Fact, type FactPage, type FileEntry, type Mount, type PluginHostContext, type Project, type Topic, type TreePage,
+  type Fact, type FactPage, type FileEntry, type Limits, type Mount, type PluginHostContext, type Project, type Topic, type TreePage,
 } from "./api";
 import { projectTitle } from "./lib";
 import { ensurePermission, loadHandle, saveHandle, syncDirectory, type DirHandle } from "./sync";
@@ -12,6 +12,7 @@ type Tab = "files" | "instructions" | "memory";
 export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHostContext; projectId: string; onBack: () => void }) {
   const [project, setProject] = useState<Project | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [limits, setLimits] = useState<Limits>({ maxProjects: 20, maxActiveTopicsPerProject: 10 });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("files");
@@ -29,15 +30,17 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
     setLoading(true);
     setError(null);
     try {
-      const [p, t, files] = await Promise.all([
+      const [p, t, files, lim] = await Promise.all([
         pluginCall<Project>(ctx, "GET", `/projects/${projectId}`),
         pluginCall<Topic[]>(ctx, "GET", `/projects/${projectId}/topics`).catch(() => [] as Topic[]),
         call<TreePage>(ctx, "GET", `${CORE_FILES}/${projectId}/tree?showHidden=true`).catch(() => null),
+        pluginCall<Limits>(ctx, "GET", "/limits").catch(() => ({ maxProjects: 20, maxActiveTopicsPerProject: 10 })),
       ]);
       setProject(p);
       setNameDraft(p.name);
       setTopics(t);
       setFileCount(files?.totalFiles ?? 0);
+      setLimits(lim);
     } catch (e) {
       setError(e instanceof Error ? e.message : "load_failed");
     } finally {
@@ -65,7 +68,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
   async function removeProject() {
     try {
       await pluginCall(ctx, "DELETE", `/projects/${projectId}`);
-      onBack();
+      ctx.navigate("/");
     } catch (e) {
       setError(e instanceof Error ? e.message : "delete_failed");
     }
@@ -140,10 +143,13 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
       <section className="prj-block">
         <div className="prj-block-head">
           <b>Темы проекта</b>
-          <span className="prj-badge">{activeTopics.length} из 10</span>
+          <span className="prj-badge">{activeTopics.length} из {limits.maxActiveTopicsPerProject}</span>
           <span className="prj-grow" />
-          <Button size="sm" onClick={() => { setTopicError(null); setNewTopic(""); }}>+ Новая тема</Button>
+          <span title={activeTopics.length >= limits.maxActiveTopicsPerProject ? `Достигнут лимит: ${limits.maxActiveTopicsPerProject} активных тем. Архивируйте или удалите тему` : undefined}>
+            <Button size="sm" disabled={activeTopics.length >= limits.maxActiveTopicsPerProject} onClick={() => { setTopicError(null); setNewTopic(""); }}>+ Новая тема</Button>
+          </span>
         </div>
+        {activeTopics.length >= limits.maxActiveTopicsPerProject && <div className="prj-pad prj-hint">Достигнут лимит: {limits.maxActiveTopicsPerProject} активных тем. Архивируйте или удалите тему.</div>}
         {activeTopics.length === 0 && <div className="prj-pad prj-muted">Тем пока нет. Создайте первую тему проекта.</div>}
         {activeTopics.map((t) => (
           <div className="prj-row" key={t.id}>
@@ -300,9 +306,14 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
       <div>{f.text}</div>
       <div className="prj-fact-meta">
         {f.pinned && <span className="prj-badge">Закреплён</span>}
-        <span>{f.updatedByKind === "agent" ? "Агент" : "Пользователь"}</span>
+        <span>{f.createdByKind === "agent" ? "Агент" : "Пользователь"}</span>
+        {f.updatedByKind !== f.createdByKind && <span>· изменён {f.updatedByKind === "agent" ? "агентом" : "пользователем"}</span>}
         <span>· {formatDate(f.updatedAt)}</span>
-        <span>· {f.sourceAvailable ? "тема проекта" : "Источник удалён"}</span>
+        {f.sourceAvailable && f.sourceConversationId ? (
+          <button className="prj-link prj-small" onClick={() => ctx.navigate(`/chat/${f.sourceConversationId}`)}>· тема-источник</button>
+        ) : (
+          <span>· Источник удалён</span>
+        )}
         <span className="prj-grow" />
         <button className="prj-link" onClick={() => void togglePin(f)}>{f.pinned ? "Открепить" : "Закрепить"}</button>
         <button className="prj-link" onClick={() => { setDraft(f.text); setEditing(f); }}>Изменить</button>
@@ -356,6 +367,7 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
   const [mountOpen, setMountOpen] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ path: string; text?: string; url?: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const supportsFs = typeof window !== "undefined" && "showDirectoryPicker" in window;
 
@@ -430,6 +442,28 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
     } catch (e) { setMountError(e instanceof ApiError ? e.code : "unmount_failed"); }
   }
 
+  async function switchMode() {
+    const next = project.mount.mode === "full_access" ? "read_only" : "full_access";
+    if (next === "full_access" && !window.confirm("Агент сможет изменять, переименовывать, перемещать и удалять файлы на вашем компьютере. Продолжить?")) return;
+    try {
+      await pluginCall(ctx, "PATCH", `/projects/${project.id}/mount/mode`, { mode: next, confirmFullAccess: next === "full_access" });
+      onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
+    } catch (e) { setMountError(e instanceof ApiError ? e.code : "mode_failed"); }
+  }
+
+  async function openPreview(path: string) {
+    const res = await ctx.apiFetch(`${CORE_FILES}/${project.id}/content?path=${encodeURIComponent(path)}`);
+    if (!res.ok) { setError("preview_failed"); return; }
+    const name = path.toLowerCase();
+    if (/\.(png|jpe?g|gif|webp|svg)$/.test(name)) {
+      setPreview({ path, url: URL.createObjectURL(await res.blob()) });
+    } else if (/\.(md|txt|csv|json|ya?ml|xml|log|go|ts|tsx|js|css|html?)$/.test(name)) {
+      setPreview({ path, text: await res.text() });
+    } else {
+      await download(path);
+    }
+  }
+
   return (
     <div>
       <div className="prj-toolbar">
@@ -445,7 +479,7 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
           </span>
         )}
       </div>
-      <MountBanner mount={project.mount} onStop={() => void stopMount()} onSync={() => void syncNow()} syncStatus={syncStatus} error={mountError} />
+      <MountBanner mount={project.mount} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} error={mountError} />
       {error && <p className="prj-error prj-pad">{error}</p>}
       <FileTree
         load={loadLevel}
@@ -453,17 +487,27 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
         empty={<span>Загрузите файлы или подключите папку с компьютера, чтобы агент работал с ними во всех темах проекта</span>}
         actions={(item) => item.isDir ? null : (
           <span className="prj-file-actions">
+            <Button size="sm" variant="ghost" onClick={() => void openPreview(item.path)} title="Открыть">◧</Button>
             <Button size="sm" variant="ghost" onClick={() => void download(item.path)} title="Скачать">↓</Button>
-            {!item.readOnly && <Button size="sm" variant="ghost" onClick={() => void remove(item.path)} title="Удалить">✕</Button>}
+            {!item.readOnly ? (
+              <Button size="sm" variant="ghost" onClick={() => void remove(item.path)} title="Удалить">✕</Button>
+            ) : (
+              <span title="Удалите файл на компьютере"><Button size="sm" variant="ghost" disabled>✕</Button></span>
+            )}
           </span>
         )}
       />
+      {preview && (
+        <Modal title={preview.path} onClose={() => { if (preview.url) URL.revokeObjectURL(preview.url); setPreview(null); }} footer={<Button onClick={() => { if (preview.url) URL.revokeObjectURL(preview.url); setPreview(null); }}>Закрыть</Button>}>
+          {preview.url ? <img src={preview.url} alt={preview.path} style={{ maxWidth: "100%" }} /> : <pre className="prj-preview">{preview.text}</pre>}
+        </Modal>
+      )}
       {mountOpen && <MountModal ctx={ctx} project={project} onClose={() => setMountOpen(false)} onStarted={async () => { setMountOpen(false); onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)); setReload((v) => v + 1); }} />}
     </div>
   );
 }
 
-function MountBanner({ mount, onStop, onSync, syncStatus, error }: { mount: Mount; onStop: () => void; onSync: () => void; syncStatus: string | null; error: string | null }) {
+function MountBanner({ mount, onStop, onSync, onSwitchMode, syncStatus, error }: { mount: Mount; onStop: () => void; onSync: () => void; onSwitchMode: () => void; syncStatus: string | null; error: string | null }) {
   if (mount.status === "none" && !error && !syncStatus) return null;
   return (
     <div className="prj-banner">
@@ -472,6 +516,7 @@ function MountBanner({ mount, onStop, onSync, syncStatus, error }: { mount: Moun
       {syncStatus && <span className="prj-muted">{syncStatus}</span>}
       <span className="prj-grow" />
       {mount.status !== "none" && <Button size="sm" onClick={onSync}>Синхронизировать сейчас</Button>}
+      {mount.status !== "none" && mount.status !== "paused_by_admin" && <Button size="sm" onClick={onSwitchMode}>{mount.mode === "full_access" ? "Только чтение" : "Полный доступ"}</Button>}
       {mount.status !== "none" && <Button size="sm" onClick={onStop}>Отмонтировать</Button>}
       {error && <span className="prj-error">{error}</span>}
     </div>

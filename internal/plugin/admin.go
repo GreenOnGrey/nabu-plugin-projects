@@ -97,6 +97,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		for _, p := range list {
 			_, _ = s.pool.Exec(r.Context(), `UPDATE project_mounts SET status = 'paused_by_admin', error_code = 'admin_disabled', updated_at = now() WHERE project_id = $1`, p.pid)
 			uid, pid, mode := p.uid, p.pid, p.mode
+			s.coreSetWorkspaceState(r.Context(), uid, pid, mode, "paused_by_admin", true)
 			s.audit(r.Context(), &uid, "project.mount.paused", &pid, mode, "ok", "admin_disabled")
 		}
 	}
@@ -160,26 +161,56 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) userStats(ctx context.Context) []StatsUser {
-	rows, err := s.pool.Query(ctx, `SELECT user_id, count(*), max(last_activity_at) FROM projects GROUP BY user_id`)
+	rows, err := s.pool.Query(ctx, `SELECT user_id, id, last_activity_at FROM projects`)
 	if err != nil {
 		return []StatsUser{}
 	}
 	defer rows.Close()
-	out := make([]StatsUser, 0)
-	ids := make([]uuid.UUID, 0)
+	byUser := map[uuid.UUID]*StatsUser{}
+	projectIDs := map[uuid.UUID][]uuid.UUID{}
+	order := make([]uuid.UUID, 0)
 	for rows.Next() {
-		var u StatsUser
-		if rows.Scan(&u.UserID, &u.Projects, &u.LastActivityAt) == nil {
-			out = append(out, u)
-			ids = append(ids, u.UserID)
+		var uid, pid uuid.UUID
+		var last time.Time
+		if rows.Scan(&uid, &pid, &last) != nil {
+			continue
 		}
+		u := byUser[uid]
+		if u == nil {
+			u = &StatsUser{UserID: uid, LastActivityAt: last}
+			byUser[uid] = u
+			order = append(order, uid)
+		}
+		u.Projects++
+		if last.After(u.LastActivityAt) {
+			u.LastActivityAt = last
+		}
+		projectIDs[uid] = append(projectIDs[uid], pid)
+	}
+	ids := make([]uuid.UUID, 0, len(order))
+	for _, uid := range order {
+		ids = append(ids, uid)
 	}
 	emails := s.coreEmails(ctx, ids)
-	for i := range out {
-		out[i].Email = emails[out[i].UserID.String()]
-		if out[i].Email == "" {
-			out[i].Email = out[i].UserID.String()
+	bytesByUser := s.coreStorageUsageByUser(ctx)
+	out := make([]StatsUser, 0, len(order))
+	for _, uid := range order {
+		u := byUser[uid]
+		u.Email = emails[uid.String()]
+		if u.Email == "" {
+			u.Email = uid.String()
 		}
+		u.BytesUsed = bytesByUser[uid.String()]
+		for _, pid := range projectIDs[uid] {
+			if topics, err := s.coreTopics(ctx, uid, pid); err == nil {
+				for _, t := range topics {
+					if !t.Archived {
+						u.ActiveTopics++
+					}
+				}
+			}
+		}
+		out = append(out, *u)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Projects != out[j].Projects {

@@ -185,7 +185,8 @@ func (s *Server) changeMountMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Mode string `json:"mode"`
+		Mode              string `json:"mode"`
+		ConfirmFullAccess bool   `json:"confirmFullAccess"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 		errJSON(w, http.StatusBadRequest, "bad_request", "invalid JSON")
@@ -213,8 +214,7 @@ func (s *Server) changeMountMode(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusNotFound, "mount_not_found", "project is not mounted")
 		return
 	}
-	if in.Mode == "full_access" && r.Header.Get("X-Project-Full-Access") != "confirmed" {
-		// The browser confirms full access by sending X-Project-Full-Access: confirmed.
+	if in.Mode == "full_access" && !in.ConfirmFullAccess {
 		errJSON(w, http.StatusConflict, "full_access_confirmation_required", "full access requires confirmation")
 		return
 	}
