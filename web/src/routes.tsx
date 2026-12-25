@@ -1,39 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty } from "@green-on-grey/ui-kit";
-import { projectTitle, projectsPath, type Project } from "./lib";
+import { Button, Empty, Loading, Modal } from "@green-on-grey/ui-kit";
+import AdminPage from "./AdminPage";
+import ProjectPage from "./ProjectPage";
+import { ApiError, pluginCall, type PluginHostContext, type Project } from "./api";
+import { projectTitle, projectsPath } from "./lib";
 import "./styles.css";
 
-export interface PluginHostContext {
-  pluginId: string;
-  basePath: string;
-  admin: boolean;
-  locale: string;
-  theme: string;
-  user: { id: string; email: string; name: string; isAdmin: boolean };
-  navigate: (path: string) => void;
-  apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
+function currentProjectId(): string | null {
+  if (typeof window === "undefined") return null;
+  const m = window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i);
+  return m ? m[1] : null;
 }
 
-const API = "/api/v1/plugins/projects";
-
-async function request<T>(ctx: PluginHostContext, method: string, path: string, body?: unknown): Promise<T> {
-  const res = await ctx.apiFetch(API + path, {
-    method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => undefined);
-  if (!res.ok) {
-    const code = data?.error?.code ?? `http_${res.status}`;
-    throw new Error(code);
-  }
-  return data as T;
-}
-
-function ProjectsPage({ ctx }: { ctx: PluginHostContext }) {
+function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: string) => void }) {
   const [items, setItems] = useState<Project[]>([]);
   const [name, setName] = useState("");
+  const [modal, setModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -41,28 +23,26 @@ function ProjectsPage({ ctx }: { ctx: PluginHostContext }) {
     setLoading(true);
     setError(null);
     try {
-      setItems(await request<Project[]>(ctx, "GET", "/projects"));
+      setItems(await pluginCall<Project[]>(ctx, "GET", "/projects"));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load_failed");
+      setError(e instanceof ApiError ? e.code : "load_failed");
     } finally {
       setLoading(false);
     }
   }, [ctx]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   async function create() {
     if (!name.trim()) return;
     setError(null);
     try {
-      const created = await request<Project>(ctx, "POST", "/projects", { name });
+      const created = await pluginCall<Project>(ctx, "POST", "/projects", { name });
       setName("");
-      setItems((prev) => [created, ...prev]);
-      ctx.navigate(projectsPath(created.id));
+      setModal(false);
+      onOpen(created.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "create_failed");
+      setError(e instanceof ApiError ? e.code : "create_failed");
     }
   }
 
@@ -70,28 +50,15 @@ function ProjectsPage({ ctx }: { ctx: PluginHostContext }) {
     <main className="prj-page">
       <header className="prj-head">
         <h1>Проекты</h1>
-        <div className="prj-create">
-          <input
-            className="prj-input"
-            value={name}
-            maxLength={80}
-            placeholder="Название проекта"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void create(); }}
-          />
-          <Button variant="primary" onClick={() => void create()} disabled={!name.trim()}>Создать</Button>
-        </div>
+        <span className="prj-grow" />
+        <Button variant="primary" onClick={() => { setError(null); setName(""); setModal(true); }}>+ Создать проект</Button>
       </header>
       {error && <p className="prj-error" role="alert">{error}</p>}
-      {loading ? (
-        <p className="prj-muted">Загрузка…</p>
-      ) : items.length === 0 ? (
-        <Empty icon="box" title="Проектов пока нет" />
-      ) : (
+      {loading ? <Loading /> : items.length === 0 ? <Empty icon="box" title="Проектов пока нет" /> : (
         <ul className="prj-list">
           {items.map((p) => (
             <li key={p.id}>
-              <button className="prj-item" onClick={() => ctx.navigate(projectsPath(p.id))}>
+              <button className="prj-item" onClick={() => onOpen(p.id)}>
                 <span>{projectTitle(p)}</span>
                 {p.instructionsSet && <span className="prj-dot" aria-label="Инструкции заданы" />}
               </button>
@@ -99,19 +66,27 @@ function ProjectsPage({ ctx }: { ctx: PluginHostContext }) {
           ))}
         </ul>
       )}
-    </main>
-  );
-}
-
-function AdminPlaceholder() {
-  return (
-    <main className="prj-page">
-      <header className="prj-head"><h1>Проекты</h1></header>
-      <Empty icon="box" title="Настройки и статистика плагина" />
+      {modal && (
+        <Modal title="Новый проект" onClose={() => setModal(false)} footer={<><Button onClick={() => setModal(false)}>Отмена</Button><Button variant="primary" onClick={() => void create()} disabled={!name.trim()}>Создать</Button></>}>
+          <label className="prj-label">Название</label>
+          <input className="prj-input prj-w100" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void create(); }} />
+          {error && <p className="prj-error">{error}</p>}
+        </Modal>
+      )}
     </main>
   );
 }
 
 export default function Routes(ctx: PluginHostContext) {
-  return ctx.admin ? <AdminPlaceholder /> : <ProjectsPage ctx={ctx} />;
+  const [selected, setSelected] = useState<string | null>(() => currentProjectId());
+  useEffect(() => {
+    function onPop() { setSelected(currentProjectId()); }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  if (ctx.admin) return <AdminPage ctx={ctx} />;
+  if (selected) {
+    return <ProjectPage key={selected} ctx={ctx} projectId={selected} onBack={() => { setSelected(null); ctx.navigate("/plugins/projects"); }} />;
+  }
+  return <ProjectsPage ctx={ctx} onOpen={(id) => { setSelected(id); ctx.navigate(projectsPath(id)); }} />;
 }

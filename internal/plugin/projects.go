@@ -66,12 +66,32 @@ func currentUser(ctx context.Context) (uuid.UUID, error) {
 }
 
 func (s *Server) registerProjectRoutes(r chi.Router) {
+	r.Get("/limits", s.getLimits)
 	r.Get("/projects", s.listProjects)
 	r.Post("/projects", s.createProject)
 	r.Get("/projects/{id}", s.getProject)
 	r.Patch("/projects/{id}", s.patchProject)
 	r.Delete("/projects/{id}", s.deleteProject)
 	r.Get("/projects/{id}/mount", s.getMount)
+	r.Put("/projects/{id}/mount", s.startMount)
+	r.Delete("/projects/{id}/mount", s.stopMount)
+	r.Patch("/projects/{id}/mount/mode", s.changeMountMode)
+	r.Get("/projects/{id}/topics", s.listTopics)
+	r.Post("/projects/{id}/topics", s.createTopic)
+	r.Delete("/projects/{id}/topics/{topicId}", s.deleteTopic)
+}
+
+func (s *Server) getLimits(w http.ResponseWriter, r *http.Request) {
+	if _, err := currentUser(r.Context()); err != nil {
+		errJSON(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	st, err := s.getSettingsData(r.Context())
+	if err != nil {
+		errJSON(w, http.StatusInternalServerError, "internal_error", "settings unavailable")
+		return
+	}
+	writeJSON(w, map[string]any{"maxProjects": st.MaxProjects, "maxActiveTopicsPerProject": st.MaxActiveTopicsPerProject})
 }
 
 func (s *Server) projectByID(ctx context.Context, uid, id uuid.UUID) (*Project, error) {
@@ -188,6 +208,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to create project")
 		return
 	}
+	s.audit(r.Context(), &uid, "project.created", &id, "", "ok", "")
 	p, err := s.projectByID(r.Context(), uid, id)
 	if err != nil {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to read project")
@@ -281,6 +302,9 @@ func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to update project")
 		return
 	}
+	if in.Name != nil {
+		s.audit(r.Context(), &uid, "project.renamed", &id, "", "ok", "")
+	}
 	p, err := s.projectByID(r.Context(), uid, id)
 	if err != nil {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to read project")
@@ -309,6 +333,8 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusNotFound, "project_not_found", "project not found")
 		return
 	}
+	s.corePurgeProject(r.Context(), uid, id)
+	s.audit(r.Context(), &uid, "project.deleted", &id, "", "ok", "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
