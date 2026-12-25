@@ -73,11 +73,18 @@ export interface FileEntry {
   isDir: boolean;
   size: number;
   revision: number;
+  currentRevisionId?: string;
   origin: "local" | "cloud";
   readonlyForAgent: boolean;
   conflict?: boolean;
+  deleted?: boolean;
   updatedAt: string;
   children?: FileEntry[];
+}
+
+export interface ChangesPage {
+  items: FileEntry[];
+  cursor: string;
 }
 
 export interface TreePage {

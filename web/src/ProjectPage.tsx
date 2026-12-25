@@ -435,6 +435,34 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
     URL.revokeObjectURL(url);
   }
 
+  useEffect(() => {
+    if (project.mount.status !== "active") return;
+    let alive = true;
+    const mode = project.mount.mode === "full_access" ? "readwrite" : "read";
+    const run = async () => {
+      if (!alive) return;
+      const handle = await loadHandle(project.id).catch(() => null);
+      if (!handle || !(await ensurePermission(handle, mode, false))) return;
+      const clientId = localStorage.getItem("prj-sync-client") ?? crypto.randomUUID();
+      localStorage.setItem("prj-sync-client", clientId);
+      try {
+        await pluginCall(ctx, "PUT", `/projects/${project.id}/mount`, {
+          clientId, mode: project.mount.mode, confirmFullAccess: project.mount.mode === "full_access",
+        });
+      } catch { /* lease renewal is best-effort; sync still retries next tick */ }
+      const res = await syncDirectory(ctx, project.id, handle, project.mount.mode, (s) => { if (alive) setSyncStatus(s); });
+      if (!alive) return;
+      if (res.errors.length) setMountError(res.errors[0]);
+      setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
+      setReload((v) => v + 1);
+    };
+    void run();
+    const timer = window.setInterval(() => { void run(); }, 45000);
+    const onFocus = () => { void run(); };
+    window.addEventListener("focus", onFocus);
+    return () => { alive = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
+  }, [ctx, project.id, project.mount.status, project.mount.mode]);
+
   async function stopMount() {
     try {
       await pluginCall(ctx, "DELETE", `/projects/${project.id}/mount`);
