@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -191,6 +189,3 @@ func (s *Server) mcpUpdate(ctx context.Context, uid, pid uuid.UUID, in mcpArgs) 
 	}
 	return marshalMCP(f)
 }
-
-var _ = http.MethodPost
-var _ = strings.TrimSpace

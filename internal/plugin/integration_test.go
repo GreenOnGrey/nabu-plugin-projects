@@ -54,7 +54,7 @@ func newTestCore(t *testing.T) *testCore {
 		case strings.HasSuffix(p, "/topics") && r.Method == http.MethodPost:
 			id := uuid.New()
 			c.mu.Lock()
-			c.topics = append(c.topics, coreTopic{ID: id, Title: "Тема"})
+			c.topics = append(c.topics, coreTopic{ID: id, Title: "Topic"})
 			c.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"conversationId": id})
 		case strings.HasSuffix(p, "/file-state"):

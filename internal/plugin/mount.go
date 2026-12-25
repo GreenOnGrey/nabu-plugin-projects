@@ -213,7 +213,7 @@ func (s *Server) changeMountMode(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusNotFound, "mount_not_found", "project is not mounted")
 		return
 	}
-	if in.Mode == "full_access" && !hasRight(r, "full") {
+	if in.Mode == "full_access" && r.Header.Get("X-Project-Full-Access") != "confirmed" {
 		// The browser confirms full access by sending X-Project-Full-Access: confirmed.
 		errJSON(w, http.StatusConflict, "full_access_confirmation_required", "full access requires confirmation")
 		return
@@ -229,13 +229,6 @@ func (s *Server) changeMountMode(w http.ResponseWriter, r *http.Request) {
 	s.audit(r.Context(), &uid, "project.mount.mode_changed", &pid, in.Mode, "ok", "")
 	m, _ := s.readMount(r.Context(), pid)
 	writeJSON(w, m)
-}
-
-func hasRight(r *http.Request, right string) bool {
-	if right == "full" {
-		return r.Header.Get("X-Project-Full-Access") == "confirmed"
-	}
-	return false
 }
 
 func (s *Server) syncLease(w http.ResponseWriter, r *http.Request) {
