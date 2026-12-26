@@ -152,7 +152,8 @@ export async function call<T>(ctx: PluginHostContext, method: string, path: stri
 }
 
 export function pluginCall<T>(ctx: PluginHostContext, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
-  return call<T>(ctx, method, API + path, body, headers);
+  const base = ctx.admin ? "/admin/api/v1/plugins/projects" : API;
+  return call<T>(ctx, method, base + path, body, headers);
 }
 
 export function formatBytes(n: number): string {
