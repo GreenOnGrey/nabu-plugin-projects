@@ -5,8 +5,7 @@ apiVersion: "1"
 ui:
   entry: /plugins/projects/ui/remoteEntry.js
   uiKit: 1.46.0
-  sections:
-    - { key: projects, labelKey: nav.projects, icon: folder, order: 40 }
+  sections: []
   chatNav:
     - { key: projects, export: ./chat-nav, labelKey: nav.projects, before: topics }
   chatContext:
