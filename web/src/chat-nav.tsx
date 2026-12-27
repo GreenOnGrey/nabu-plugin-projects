@@ -3,7 +3,7 @@ import { pluginCall, type PluginHostContext, type Project, type Topic } from "./
 import { projectTitle } from "./lib";
 import "./styles.css";
 
-export default function ChatNav({ ctx }: { ctx: PluginHostContext }) {
+export default function ChatNav(ctx: PluginHostContext) {
   const [items, setItems] = useState<Project[]>([]);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("prj-nav-collapsed") === "1"; } catch { return false; }
@@ -17,13 +17,13 @@ export default function ChatNav({ ctx }: { ctx: PluginHostContext }) {
 
   const load = useCallback(async () => {
     try { setItems(await pluginCall<Project[]>(ctx, "GET", "/projects")); } catch { /* hidden when unavailable */ }
-  }, [ctx]);
+  }, [ctx.apiFetch, ctx.user.id]);
 
   useEffect(() => { void load(); }, [load, selected]);
   useEffect(() => {
     if (!selected) { setTopics([]); return; }
     pluginCall<Topic[]>(ctx, "GET", `/projects/${selected}/topics`).then(setTopics).catch(() => setTopics([]));
-  }, [ctx, selected]);
+  }, [ctx.apiFetch, ctx.user.id, selected]);
 
   function toggle() {
     setCollapsed((v) => {
