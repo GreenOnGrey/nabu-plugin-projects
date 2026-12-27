@@ -10,6 +10,7 @@ ui:
     - { key: projects, export: ./chat-nav, labelKey: nav.projects, before: topics }
   chatContext:
     - { key: project-context, export: ./chat-context }
+  chatPage: true
   adminSections:
     - { key: projects-admin, labelKey: admin.projects.title, icon: folder }
   spaceSections:

@@ -160,7 +160,15 @@ func TestProjectsEndToEndWithPostgres(t *testing.T) {
 		return raw.Bytes()
 	}
 
-	raw := do(http.MethodPost, "/projects", map[string]any{"name": "  Квартальный отчёт  "}, http.StatusCreated)
+	raw := do(http.MethodGet, "/limits", nil, http.StatusOK)
+	var limits map[string]any
+	if err := json.Unmarshal(raw, &limits); err != nil {
+		t.Fatal(err)
+	}
+	if limits["mountingEnabled"] != true || limits["fullAccessEnabled"] != false {
+		t.Fatalf("limits flags = %v", limits)
+	}
+	raw = do(http.MethodPost, "/projects", map[string]any{"name": "  Квартальный отчёт  "}, http.StatusCreated)
 	var project Project
 	if err := json.Unmarshal(raw, &project); err != nil {
 		t.Fatal(err)

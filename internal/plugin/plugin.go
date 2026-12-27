@@ -34,6 +34,7 @@ func (c Config) Manifest() map[string]any {
 			"entry": "/plugins/projects/ui/remoteEntry.js", "uiKit": "1.46.0",
 			"chatNav":       []map[string]any{{"key": "projects", "export": "./chat-nav", "labelKey": "nav.projects", "before": "topics"}},
 			"chatContext":   []map[string]any{{"key": "project-context", "export": "./chat-context"}},
+			"chatPage":      true,
 			"adminSections": []map[string]any{{"key": "projects-admin", "labelKey": "admin.projects.title", "icon": "folder"}},
 			"spaceSections": []map[string]any{{"key": "projects", "root": ".projects", "labelKey": "space.blocks.projects", "icon": "box", "order": 30, "readOnly": true}},
 		},

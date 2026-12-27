@@ -96,6 +96,8 @@ export interface TreePage {
 export interface Limits {
   maxProjects: number;
   maxActiveTopicsPerProject: number;
+  mountingEnabled: boolean;
+  fullAccessEnabled: boolean;
 }
 
 export interface Settings {

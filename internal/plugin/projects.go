@@ -91,7 +91,12 @@ func (s *Server) getLimits(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "settings unavailable")
 		return
 	}
-	writeJSON(w, map[string]any{"maxProjects": st.MaxProjects, "maxActiveTopicsPerProject": st.MaxActiveTopicsPerProject})
+	writeJSON(w, map[string]any{
+		"maxProjects":               st.MaxProjects,
+		"maxActiveTopicsPerProject": st.MaxActiveTopicsPerProject,
+		"mountingEnabled":           st.MountingEnabled,
+		"fullAccessEnabled":         st.FullAccessEnabled,
+	})
 }
 
 func (s *Server) projectByID(ctx context.Context, uid, id uuid.UUID) (*Project, error) {
