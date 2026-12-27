@@ -128,14 +128,14 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
             <input className="prj-input prj-title-input" value={nameDraft} maxLength={80} onChange={(e) => setNameDraft(e.target.value)} />
             <Button variant="primary" size="sm" onClick={() => void saveName()}>Сохранить</Button>
             <span className="prj-grow" />
-            <button className="prj-iconbtn prj-iconbtn-on" title="Выйти из редактирования" onClick={toggleEdit}>✎</button>
-            <button className="prj-iconbtn prj-iconbtn-danger" title="Удалить проект" aria-label="Удалить проект" onClick={() => setConfirmDelete(true)}>🗑</button>
+            <button className="btn sm prj-iconbtn prj-iconbtn-on" title="Выйти из редактирования" aria-label="Выйти из редактирования" onClick={toggleEdit}><Icon name="edit" size={15} /></button>
+            <button className="btn sm prj-iconbtn prj-iconbtn-danger" title="Удалить проект" aria-label="Удалить проект" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
           </>
         ) : (
           <>
             <h1>{projectTitle(project)}</h1>
             <span className="prj-grow" />
-            <button className="prj-iconbtn" title="Редактировать проект" onClick={toggleEdit}>✎</button>
+            <button className="btn sm prj-iconbtn" title="Редактировать проект" aria-label="Редактировать проект" onClick={toggleEdit}><Icon name="edit" size={15} /></button>
           </>
         )}
       </header>
@@ -166,7 +166,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
         {activeTopics.map((t) => (
           <div className="prj-row" key={t.id}>
             <button className="prj-link" onClick={() => ctx.navigate(`/chat/${t.id}`)}>{t.title}</button>
-            {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => setDeletingTopic(t)}>🗑</button>}
+            {edit && <button className="btn sm prj-iconbtn prj-iconbtn-danger" title="Удалить тему" aria-label="Удалить тему" onClick={() => setDeletingTopic(t)}><Icon name="trash" size={15} /></button>}
           </div>
         ))}
         {archivedTopics.length > 0 && (
@@ -175,7 +175,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
             {archiveOpen && archivedTopics.map((t) => (
               <div className="prj-row prj-arch-row" key={t.id}>
                 <button className="prj-link" onClick={() => ctx.navigate(`/chat/${t.id}`)}>{t.title}</button>
-                {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => setDeletingTopic(t)}>🗑</button>}
+                {edit && <button className="btn sm prj-iconbtn prj-iconbtn-danger" title="Удалить тему" aria-label="Удалить тему" onClick={() => setDeletingTopic(t)}><Icon name="trash" size={15} /></button>}
               </div>
             ))}
           </>
@@ -395,6 +395,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
   const fileInput = useRef<HTMLInputElement>(null);
   const supportsFs = typeof window !== "undefined" && "showDirectoryPicker" in window;
   const office = Boolean(ctx.previewOffice);
+  const mounted = project.mount.status !== "none";
 
   async function syncNow() {
     setMountError(null);
@@ -492,6 +493,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
     try {
       await pluginCall(ctx, "DELETE", `/projects/${project.id}/mount`);
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
+      setReload((v) => v + 1);
     } catch (e) { setMountError(e instanceof ApiError ? e.code : "unmount_failed"); }
   }
 
@@ -501,6 +503,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
     try {
       await pluginCall(ctx, "PATCH", `/projects/${project.id}/mount/mode`, { mode: next, confirmFullAccess: next === "full_access" });
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
+      setReload((v) => v + 1);
     } catch (e) { setMountError(e instanceof ApiError ? e.code : "mode_failed"); }
   }
 
@@ -520,18 +523,22 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       <div className="prj-toolbar">
         <input className="prj-input prj-grow" placeholder="Поиск по имени и пути" value={query} onChange={(e) => setQuery(e.target.value)} />
         <Switch on={hidden} onChange={setHidden} label="Скрытые" />
-        <input ref={fileInput} type="file" multiple hidden onChange={(e) => void upload(e.target.files)} />
-        <Button size="sm" onClick={() => fileInput.current?.click()}><Icon name="upload" size={14} />Загрузить</Button>
-        {supportsFs ? (
-          <span title={!limits.mountingEnabled ? "Монтирование отключено администратором" : undefined}>
-            <Button size="sm" disabled={!limits.mountingEnabled} onClick={() => { setMountError(null); setMountOpen(true); }}>
-              <Icon name="plug" size={14} />Подключить папку
-            </Button>
-          </span>
-        ) : (
-          <span title="Браузер не поддерживает доступ к папкам компьютера. Загрузите файлы вручную">
-            <Button size="sm" disabled><Icon name="plug" size={14} />Подключить папку</Button>
-          </span>
+        {!mounted && (
+          <>
+            <input ref={fileInput} type="file" multiple hidden onChange={(e) => void upload(e.target.files)} />
+            <Button size="sm" onClick={() => fileInput.current?.click()}><Icon name="upload" size={14} />Загрузить</Button>
+            {supportsFs ? (
+              <span title={!limits.mountingEnabled ? "Монтирование отключено администратором" : undefined}>
+                <Button size="sm" disabled={!limits.mountingEnabled} onClick={() => { setMountError(null); setMountOpen(true); }}>
+                  <Icon name="plug" size={14} />Подключить папку
+                </Button>
+              </span>
+            ) : (
+              <span title="Браузер не поддерживает доступ к папкам компьютера. Загрузите файлы вручную">
+                <Button size="sm" disabled><Icon name="plug" size={14} />Подключить папку</Button>
+              </span>
+            )}
+          </>
         )}
       </div>
       <MountBanner mount={project.mount} limits={limits} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} error={mountError} />

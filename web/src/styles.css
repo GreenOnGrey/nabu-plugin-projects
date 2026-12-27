@@ -18,10 +18,10 @@
 .prj-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .prj-item{width:100%;display:flex;align-items:center;gap:8px;justify-content:space-between;padding:12px 14px;border:1px solid var(--border);border-radius:var(--r-m);background:var(--surface);color:var(--text);cursor:pointer}
 .prj-dot{width:7px;height:7px;border-radius:50%;background:var(--violet)}
-.prj-iconbtn{border:0;background:none;padding:5px 8px;border-radius:var(--r-m);color:var(--text-2);cursor:pointer}
-.prj-iconbtn:hover{background:var(--surface-2);color:var(--text)}
-.prj-iconbtn-on{background:var(--violet-soft);color:var(--violet-text)}
-.prj-iconbtn-danger{border:1px solid var(--red);color:var(--red)}
+.prj-iconbtn{padding:5px 7px}
+.prj-iconbtn-on{background:var(--violet-soft);color:var(--violet-text);border-color:var(--violet)}
+.prj-iconbtn-danger{border-color:var(--red);color:var(--red);background:transparent}
+.prj-iconbtn-danger:hover:not(:disabled){background:var(--red-soft);color:var(--red)}
 .prj-block{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--r-m);margin-bottom:14px;overflow:hidden;background:var(--surface)}
 .prj-block-head{display:flex;align-items:center;gap:8px;padding:10px 13px;border-bottom:1px solid var(--border);font-size:13px}
 .prj-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);padding:0 10px}

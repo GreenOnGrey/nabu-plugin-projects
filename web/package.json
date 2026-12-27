@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@green-on-grey/ui-kit": "1.48.0",
+    "@green-on-grey/ui-kit": "1.49.0",
     "i18next": "^26.4.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
