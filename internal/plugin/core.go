@@ -142,6 +142,7 @@ type coreTopic struct {
 	Archived      bool       `json:"archived"`
 	LastMessageAt *time.Time `json:"lastMessageAt,omitempty"`
 	UnreadCount   int        `json:"unreadCount"`
+	Busy          bool       `json:"busy,omitempty"`
 }
 
 func (s *Server) coreTopics(ctx context.Context, uid, pid uuid.UUID) ([]coreTopic, error) {

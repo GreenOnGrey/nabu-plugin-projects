@@ -12,17 +12,15 @@ export default function ChatNav(ctx: ChatNavProps) {
     try { return localStorage.getItem("prj-nav-collapsed") === "1"; } catch { return false; }
   });
   const [topics, setTopics] = useState<Topic[]>([]);
-  const [expanded, setExpanded] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    return window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? ctx.projectId ?? null;
-  });
+  const [expanded, setExpanded] = useState<string | null>(() =>
+    ctx.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? ctx.projectId ?? null);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const routeProject = typeof window !== "undefined" ? window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
+  const routeProject = ctx.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null;
   const activeProject = routeProject ?? ctx.projectId ?? null;
-  const currentChat = typeof window !== "undefined" ? window.location.pathname.match(/^\/chat\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
+  const currentChat = ctx.pathname.match(/^\/chat\/([0-9a-f-]{36})/i)?.[1] ?? null;
 
   const load = useCallback(async () => {
     try { setItems(await pluginCall<Project[]>(ctx, "GET", "/projects")); } catch { /* hidden when unavailable */ }
@@ -32,10 +30,21 @@ export default function ChatNav(ctx: ChatNavProps) {
   useEffect(() => {
     if (activeProject) setExpanded(activeProject);
   }, [activeProject]);
-  useEffect(() => {
+  const loadTopics = useCallback(async () => {
     if (!expanded) { setTopics([]); return; }
-    pluginCall<Topic[]>(ctx, "GET", `/projects/${expanded}/topics`).then(setTopics).catch(() => setTopics([]));
+    try { setTopics(await pluginCall<Topic[]>(ctx, "GET", `/projects/${expanded}/topics`)); } catch { setTopics([]); }
   }, [ctx.apiFetch, ctx.user.id, expanded]);
+  useEffect(() => { void loadTopics(); }, [loadTopics]);
+  useEffect(() => {
+    const refresh = (e: Event) => {
+      const pid = (e as CustomEvent<string | undefined>).detail;
+      if (pid && expanded && pid !== expanded) return;
+      void load();
+      void loadTopics();
+    };
+    window.addEventListener("prj-topics-changed", refresh);
+    return () => window.removeEventListener("prj-topics-changed", refresh);
+  }, [expanded, load, loadTopics]);
 
   function toggleProject(id: string) {
     setExpanded((cur) => cur === id ? null : id);
@@ -89,13 +98,13 @@ export default function ChatNav(ctx: ChatNavProps) {
           {items.length === 0 && !creating && <div className="prj-nav-empty">Проектов пока нет</div>}
           {items.map((p) => (
             <div key={p.id}>
-              <div className={`prj-nav-item${activeProject === p.id || expanded === p.id ? " on" : ""}`}>
+              <div className={`prj-nav-item${activeProject === p.id ? " on" : ""}`}>
                 <button className="prj-nav-item-toggle" aria-expanded={expanded === p.id} onClick={() => toggleProject(p.id)}>
                   <span>{expanded === p.id ? "▾" : "▸"}</span>
                   <span className="prj-nav-name">{projectTitle(p)}</span>
                 </button>
                 <button className="prj-nav-open" title="Открыть проект" aria-label="Открыть проект" onClick={() => openProject(p.id)}>
-                  <Icon name="expand" size={13} />
+                  <Icon name="folder" size={14} />
                 </button>
               </div>
               {expanded === p.id && topics.filter((t) => !t.archived).map((t) => {

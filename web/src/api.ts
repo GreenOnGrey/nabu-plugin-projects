@@ -1,12 +1,15 @@
 export interface PluginHostContext {
   pluginId: string;
   basePath: string;
+  pathname: string;
   admin: boolean;
   locale: string;
   theme: string;
+  previewOffice?: boolean;
   user: { id: string; email: string; name: string; isAdmin: boolean };
   navigate: (path: string) => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
+  apiUrl: (path: string) => string;
 }
 
 export const API = "/api/v1/plugins/projects";
@@ -67,6 +70,7 @@ export interface Topic {
   archived: boolean;
   lastMessageAt?: string | null;
   unreadCount?: number;
+  busy?: boolean;
 }
 
 export interface FileEntry {

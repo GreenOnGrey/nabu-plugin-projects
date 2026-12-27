@@ -6,12 +6,6 @@ import { ApiError, pluginCall, type PluginHostContext, type Project } from "./ap
 import { projectTitle, projectsPath } from "./lib";
 import "./styles.css";
 
-function currentProjectId(): string | null {
-  if (typeof window === "undefined") return null;
-  const m = window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i);
-  return m ? m[1] : null;
-}
-
 function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: string) => void }) {
   const [items, setItems] = useState<Project[]>([]);
   const [name, setName] = useState("");
@@ -78,15 +72,10 @@ function ProjectsPage({ ctx, onOpen }: { ctx: PluginHostContext; onOpen: (id: st
 }
 
 export default function Routes(ctx: PluginHostContext) {
-  const [selected, setSelected] = useState<string | null>(() => currentProjectId());
-  useEffect(() => {
-    function onPop() { setSelected(currentProjectId()); }
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  const selected = ctx.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null;
   if (ctx.admin) return <AdminPage ctx={ctx} />;
   if (selected) {
-    return <ProjectPage key={selected} ctx={ctx} projectId={selected} onBack={() => { setSelected(null); ctx.navigate("/plugins/projects"); }} />;
+    return <ProjectPage key={selected} ctx={ctx} projectId={selected} onBack={() => ctx.navigate("/plugins/projects")} />;
   }
-  return <ProjectsPage ctx={ctx} onOpen={(id) => { setSelected(id); ctx.navigate(projectsPath(id)); }} />;
+  return <ProjectsPage ctx={ctx} onOpen={(id) => ctx.navigate(projectsPath(id))} />;
 }
