@@ -76,8 +76,12 @@
 .prj-nav-create-row{display:flex;align-items:center;gap:6px;margin-top:6px}
 .prj-nav-input{width:100%;height:30px;font-size:12px}
 .prj-nav-empty{padding:4px 6px;color:var(--muted);font-size:12px}
-.prj-nav-item{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 7px;border-radius:8px;color:inherit;font:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prj-nav-item{display:flex;align-items:center;gap:2px;border-radius:8px}
 .prj-nav-item.on{background:var(--violet-soft);color:var(--violet-text);font-weight:600}
+.prj-nav-item-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:4px;border:0;background:none;padding:7px 4px 7px 7px;border-radius:8px;color:inherit;font:inherit;cursor:pointer;text-align:left;overflow:hidden;white-space:nowrap}
+.prj-nav-name{overflow:hidden;text-overflow:ellipsis}
+.prj-nav-open{display:inline-flex;align-items:center;border:0;background:none;padding:5px 6px;border-radius:8px;color:var(--muted);cursor:pointer;flex:none}
+.prj-nav-open:hover{color:var(--text)}
 .prj-nav-sub{padding-left:24px}
 .prj-context{border:0;background:none;padding:0;font:inherit;font-size:12px;color:var(--muted);cursor:pointer}
 .prj-context:hover{color:var(--text)}
