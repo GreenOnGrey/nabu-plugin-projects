@@ -137,9 +137,11 @@ func (s *Server) coreStorageUsage(ctx context.Context) (int64, error) {
 }
 
 type coreTopic struct {
-	ID       uuid.UUID `json:"id"`
-	Title    string    `json:"title"`
-	Archived bool      `json:"archived"`
+	ID            uuid.UUID  `json:"id"`
+	Title         string     `json:"title"`
+	Archived      bool       `json:"archived"`
+	LastMessageAt *time.Time `json:"lastMessageAt,omitempty"`
+	UnreadCount   int        `json:"unreadCount"`
 }
 
 func (s *Server) coreTopics(ctx context.Context, uid, pid uuid.UUID) ([]coreTopic, error) {

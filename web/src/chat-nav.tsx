@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { Icon } from "@green-on-grey/ui-kit";
 import { pluginCall, type PluginHostContext, type Project, type Topic } from "./api";
-import { projectTitle } from "./lib";
+import { projectTitle, relativeTime } from "./lib";
 import "./styles.css";
 
 export default function ChatNav(ctx: PluginHostContext) {
@@ -14,6 +15,7 @@ export default function ChatNav(ctx: PluginHostContext) {
   const [pending, setPending] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const selected = typeof window !== "undefined" ? window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
+  const currentChat = typeof window !== "undefined" ? window.location.pathname.match(/^\/chat\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
 
   const load = useCallback(async () => {
     try { setItems(await pluginCall<Project[]>(ctx, "GET", "/projects")); } catch { /* hidden when unavailable */ }
@@ -71,9 +73,19 @@ export default function ChatNav(ctx: PluginHostContext) {
               <button className={`prj-nav-item${selected === p.id ? " on" : ""}`} onClick={() => ctx.navigate(`/plugins/projects/${p.id}`)}>
                 <span>{selected === p.id ? "▾" : "▸"}</span> {projectTitle(p)}
               </button>
-              {selected === p.id && topics.filter((t) => !t.archived).map((t) => (
-                <button key={t.id} className="prj-nav-topic" onClick={() => ctx.navigate(`/chat/${t.id}`)}>· {t.title}</button>
-              ))}
+              {selected === p.id && topics.filter((t) => !t.archived).map((t) => {
+                const when = relativeTime(t.lastMessageAt, ctx.locale);
+                return (
+                  <div key={t.id} className="prj-nav-sub">
+                    <button className={`it${currentChat === t.id ? " on" : ""}`} onClick={() => ctx.navigate(`/chat/${t.id}`)}>
+                      <Icon name="msg2" size={16} />
+                      <span className="nm">{t.title || "Без названия"}</span>
+                      {!!t.unreadCount && <span className="unread">{t.unreadCount}</span>}
+                      {when && <span className="sub">{when}</span>}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           ))}
         </>

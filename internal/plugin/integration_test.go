@@ -181,6 +181,10 @@ func TestProjectsEndToEndWithPostgres(t *testing.T) {
 	if !strings.Contains(string(raw), `"instructionsSet":true`) {
 		t.Fatalf("patch response: %s", raw)
 	}
+	raw = do(http.MethodPost, "/internal/v1/projects/names", map[string]any{"ids": []string{project.ID.String()}}, http.StatusOK)
+	if !strings.Contains(string(raw), "Итоги года") {
+		t.Fatalf("project names: %s", raw)
+	}
 	raw = do(http.MethodPost, "/projects/"+project.ID.String()+"/memory", map[string]any{"text": "Отчёт по релизу отправлен в пятницу"}, http.StatusCreated)
 	var fact Fact
 	if err := json.Unmarshal(raw, &fact); err != nil {
