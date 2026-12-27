@@ -56,16 +56,13 @@ export default function ChatNav({ ctx }: { ctx: PluginHostContext }) {
         <>
           {creating && (
             <form className="prj-nav-create" onSubmit={(e) => { e.preventDefault(); void create(); }}>
-              <input className="prj-input prj-nav-input" autoFocus placeholder="Название" value={name} maxLength={80}
+              <input className="prj-input prj-nav-input" autoFocus placeholder="Название и Enter" value={name} maxLength={80}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") { setCreating(false); setCreateError(null); }
                   if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void create(); }
                 }} />
-              <div className="prj-nav-create-row">
-                <button type="submit" className="btn primary sm" disabled={pending || !name.trim()}>{pending ? "…" : "Создать"}</button>
-                {createError && <span className="prj-error">{createError}</span>}
-              </div>
+              {createError && <div className="prj-error" style={{ marginTop: 4 }}>{createError}</div>}
             </form>
           )}
           {items.length === 0 && !creating && <div className="prj-nav-empty">Проектов пока нет</div>}
