@@ -11,10 +11,11 @@ ui:
   chatContext:
     - { key: project-context, export: ./chat-context }
   chatPage: true
+  projectTopics: true
   adminSections:
     - { key: projects-admin, labelKey: admin.projects.title, icon: folder }
   spaceSections:
-    - { key: projects, root: .projects, labelKey: space.blocks.projects, icon: box, order: 30, readOnly: true }
+    - { key: projects, root: .projects, labelKey: space.blocks.projects, icon: box, order: 30, readOnly: true, entryLabels: /internal/v1/projects/names }
 mcp: { url: /mcp }
 jobKinds:
   - { kind: projects.stats_snapshot, timeoutSec: 300, maxAttempts: 3 }

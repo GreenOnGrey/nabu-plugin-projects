@@ -554,14 +554,19 @@ function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, 
   const canSwitch = mount.status !== "none" && limits.mountingEnabled && (mount.mode === "full_access" || limits.fullAccessEnabled);
   return (
     <div className="prj-banner">
-      <b>Монтирование:</b> {mount.status === "active" ? "Активно" : mount.status === "paused_by_admin" ? "Приостановлено администратором" : mount.status}
-      {mount.mode === "full_access" ? " · полный доступ" : " · только чтение"}
-      {syncStatus && <span className="prj-muted">{syncStatus}</span>}
-      <span className="prj-grow" />
-      {canSync && <Button size="sm" onClick={onSync}>Синхронизировать сейчас</Button>}
-      {canSwitch && <Button size="sm" onClick={onSwitchMode}>{mount.mode === "full_access" ? "Только чтение" : "Полный доступ"}</Button>}
-      {mount.status !== "none" && <Button size="sm" onClick={onStop}>Отмонтировать</Button>}
-      {error && <span className="prj-error">{error}</span>}
+      <div className="prj-banner-info">
+        <div className="prj-banner-line">
+          <b>Монтирование:</b> {mount.status === "active" ? "Активно" : mount.status === "paused_by_admin" ? "Приостановлено администратором" : mount.status}
+          {mount.mode === "full_access" ? " · полный доступ" : " · только чтение"}
+        </div>
+        {syncStatus && <span className="prj-muted">{syncStatus}</span>}
+      </div>
+      <div className="prj-banner-actions">
+        {canSync && <Button size="sm" onClick={onSync}>Синхронизировать</Button>}
+        {canSwitch && <Button size="sm" onClick={onSwitchMode}>{mount.mode === "full_access" ? "Только чтение" : "Полный доступ"}</Button>}
+        {mount.status !== "none" && <Button size="sm" onClick={onStop}>Отмонтировать</Button>}
+        {error && <span className="prj-error">{error}</span>}
+      </div>
     </div>
   );
 }

@@ -65,6 +65,8 @@ export interface Topic {
   id: string;
   title: string;
   archived: boolean;
+  lastMessageAt?: string | null;
+  unreadCount?: number;
 }
 
 export interface FileEntry {
