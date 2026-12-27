@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, FileTree, Icon, Loading, Modal, Switch, type FileTreeItem } from "@green-on-grey/ui-kit";
+import { AttachmentPreview, previewIcon, previewKind, type ChatAttachment } from "@green-on-grey/ui-kit/chat";
 import {
   ApiError, CORE_FILES, call, formatDate, pluginCall,
   type Fact, type FactPage, type FileEntry, type Limits, type Mount, type PluginHostContext, type Project, type Topic, type TreePage,
 } from "./api";
 import { projectTitle } from "./lib";
-import { ensurePermission, loadHandle, saveHandle, syncDirectory, type DirHandle } from "./sync";
+import { loadProjectOfficePreview } from "./preview";
+import { ensurePermission, loadHandle, saveHandle, syncDirectory, type DirHandle, type SyncResult } from "./sync";
 
 type Tab = "files" | "instructions" | "memory";
 
@@ -31,6 +33,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
   const [deleteName, setDeleteName] = useState("");
   const [newTopic, setNewTopic] = useState<string | null>(null);
   const [topicError, setTopicError] = useState<string | null>(null);
+  const [deletingTopic, setDeletingTopic] = useState<Topic | null>(null);
   const [unsavedExit, setUnsavedExit] = useState(false);
 
   const load = useCallback(async () => {
@@ -53,7 +56,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
     } finally {
       setLoading(false);
     }
-  }, [ctx, projectId]);
+  }, [ctx.apiFetch, ctx.admin, projectId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -88,6 +91,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
     try {
       const res = await pluginCall<{ conversationId: string }>(ctx, "POST", `/projects/${projectId}/topics`, { title });
       setNewTopic(null);
+      window.dispatchEvent(new CustomEvent("prj-topics-changed", { detail: projectId }));
       ctx.navigate(`/chat/${res.conversationId}`);
     } catch (e) {
       setTopicError(e instanceof ApiError ? e.code : "create_failed");
@@ -98,6 +102,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
     try {
       await pluginCall(ctx, "DELETE", `/projects/${projectId}/topics/${topicId}`);
       setTopics((prev) => prev.filter((t) => t.id !== topicId));
+      window.dispatchEvent(new CustomEvent("prj-topics-changed", { detail: projectId }));
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "delete_failed");
     }
@@ -161,7 +166,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
         {activeTopics.map((t) => (
           <div className="prj-row" key={t.id}>
             <button className="prj-link" onClick={() => ctx.navigate(`/chat/${t.id}`)}>{t.title}</button>
-            {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => void removeTopic(t.id)}>🗑</button>}
+            {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => setDeletingTopic(t)}>🗑</button>}
           </div>
         ))}
         {archivedTopics.length > 0 && (
@@ -170,7 +175,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
             {archiveOpen && archivedTopics.map((t) => (
               <div className="prj-row prj-arch-row" key={t.id}>
                 <button className="prj-link" onClick={() => ctx.navigate(`/chat/${t.id}`)}>{t.title}</button>
-                {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => void removeTopic(t.id)}>🗑</button>}
+                {edit && <button className="prj-iconbtn" title="Удалить тему" onClick={() => setDeletingTopic(t)}>🗑</button>}
               </div>
             ))}
           </>
@@ -182,6 +187,16 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
           <label className="prj-label">Название темы</label>
           <input className="prj-input prj-w100" autoFocus value={newTopic} maxLength={120} onChange={(e) => setNewTopic(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void createTopic(); }} />
           {topicError && <p className="prj-error">{topicError}</p>}
+        </Modal>
+      )}
+
+      {deletingTopic && (
+        <Modal title={`Удалить тему «${deletingTopic.title}»?`} onClose={() => setDeletingTopic(null)} footer={<>
+          <Button onClick={() => setDeletingTopic(null)}>Отмена</Button>
+          <Button variant="danger" onClick={() => { const t = deletingTopic; setDeletingTopic(null); void removeTopic(t.id); }}>Удалить</Button>
+        </>}>
+          <p>Тема и переписка будут скрыты и больше не откроются. Файлы и память проекта останутся.</p>
+          {deletingTopic.busy && <p className="prj-muted">Ответ агента будет остановлен.</p>}
         </Modal>
       )}
 
@@ -262,7 +277,7 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
     } finally {
       setLoading(false);
     }
-  }, [ctx, project.id]);
+  }, [ctx.apiFetch, ctx.admin, project.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => { void load(query); }, 180);
@@ -330,25 +345,27 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
   );
 
   return (
-    <div className="prj-pad">
-      <div className="prj-row prj-row-plain">
+    <div className="prj-pad prj-memory">
+      <div className="prj-row prj-row-plain prj-memory-tools">
         <input className="prj-input prj-grow" placeholder="Поиск по фактам проекта" value={query} onChange={(e) => setQuery(e.target.value)} />
         <Button variant="primary" size="sm" onClick={() => { setDraft(""); setError(null); setEditing("new"); }}>+ Добавить факт</Button>
       </div>
       {error && <p className="prj-error">{error}</p>}
-      {loading ? <Loading /> : items.length === 0 ? (
-        searched ? (
-          <div className="prj-empty-search"><b>Ничего не найдено</b><Button size="sm" onClick={() => setQuery("")}>Очистить запрос</Button></div>
-        ) : <Empty icon="box" title="В памяти проекта пока нет фактов" />
-      ) : searched ? (
-        <div className="prj-facts">{rest.map(factRow)}</div>
-      ) : (
-        <>
-          {pinned.length > 0 && <><div className="prj-muted prj-small">Закреплённые · {pinned.length} из 20</div><div className="prj-facts">{pinned.map(factRow)}</div></>}
-          {rest.length > 0 && <><div className="prj-muted prj-small">Остальные</div><div className="prj-facts">{rest.map(factRow)}</div></>}
-        </>
-      )}
-      <div className="prj-muted prj-small">Всего фактов: {total}</div>
+      <div className="prj-memory-body">
+        {loading ? <Loading /> : items.length === 0 ? (
+          searched ? (
+            <div className="prj-empty-search"><b>Ничего не найдено</b><Button size="sm" onClick={() => setQuery("")}>Очистить запрос</Button></div>
+          ) : <Empty icon="box" title="В памяти проекта пока нет фактов" />
+        ) : searched ? (
+          <div className="prj-facts">{rest.map(factRow)}</div>
+        ) : (
+          <>
+            {pinned.length > 0 && <><div className="prj-muted prj-small">Закреплённые · {pinned.length} из 20</div><div className="prj-facts">{pinned.map(factRow)}</div></>}
+            {rest.length > 0 && <><div className="prj-muted prj-small">Остальные</div><div className="prj-facts">{rest.map(factRow)}</div></>}
+          </>
+        )}
+      </div>
+      <div className="prj-muted prj-small prj-memory-total">Всего фактов: {total}</div>
 
       {editing && (
         <Modal title={editing === "new" ? "Новый факт" : "Изменить факт"} onClose={() => setEditing(null)} footer={<><Button onClick={() => setEditing(null)}>Отмена</Button><Button variant="primary" onClick={() => void saveFact()}>Сохранить</Button></>}>
@@ -374,9 +391,10 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
   const [mountOpen, setMountOpen] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ path: string; text?: string; url?: string } | null>(null);
+  const [viewing, setViewing] = useState<ChatAttachment | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const supportsFs = typeof window !== "undefined" && "showDirectoryPicker" in window;
+  const office = Boolean(ctx.previewOffice);
 
   async function syncNow() {
     setMountError(null);
@@ -389,7 +407,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       const res = await syncDirectory(ctx, project.id, handle, project.mount.mode);
       if (res.errors.length) setMountError(res.errors[0]);
       setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
-      setReload((v) => v + 1);
+      if (syncChanged(res)) setReload((v) => v + 1);
     } catch (e) {
       setMountError(e instanceof Error ? e.message : "sync_failed");
       setSyncStatus(null);
@@ -405,7 +423,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       path: f.path, name: f.name, isDir: f.isDir, size: f.size,
       files: f.children?.length, modifiedAt: f.updatedAt, readOnly: f.readonlyForAgent,
     }));
-  }, [ctx, project.id, hidden, query, onFileCount]);
+  }, [ctx.apiFetch, project.id, hidden, query, onFileCount]);
 
   async function upload(files: FileList | null) {
     if (!files?.length) return;
@@ -461,14 +479,14 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       if (!alive) return;
       if (res.errors.length) setMountError(res.errors[0]);
       setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
-      setReload((v) => v + 1);
+      if (syncChanged(res)) setReload((v) => v + 1);
     };
     void run();
     const timer = window.setInterval(() => { void run(); }, 45000);
     const onFocus = () => { void run(); };
     window.addEventListener("focus", onFocus);
     return () => { alive = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
-  }, [ctx, project.id, project.mount.status, project.mount.mode]);
+  }, [ctx.apiFetch, project.id, project.mount.status, project.mount.mode]);
 
   async function stopMount() {
     try {
@@ -486,17 +504,15 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
     } catch (e) { setMountError(e instanceof ApiError ? e.code : "mode_failed"); }
   }
 
-  async function openPreview(path: string) {
-    const res = await ctx.apiFetch(`${CORE_FILES}/${project.id}/content?path=${encodeURIComponent(path)}`);
-    if (!res.ok) { setError("preview_failed"); return; }
-    const name = path.toLowerCase();
-    if (/\.(png|jpe?g|gif|webp|svg)$/.test(name)) {
-      setPreview({ path, url: URL.createObjectURL(await res.blob()) });
-    } else if (/\.(md|txt|csv|json|ya?ml|xml|log|go|ts|tsx|js|css|html?)$/.test(name)) {
-      setPreview({ path, text: await res.text() });
-    } else {
-      await download(path);
-    }
+  function attachmentFor(item: FileTreeItem): ChatAttachment {
+    const href = ctx.apiUrl(`${CORE_FILES}/${project.id}/content?path=${encodeURIComponent(item.path)}`);
+    return { id: item.path, fileName: item.name, href, size: item.size };
+  }
+
+  async function loadFile(a: ChatAttachment): Promise<Blob> {
+    const res = await ctx.apiFetch(`${CORE_FILES}/${project.id}/content?path=${encodeURIComponent(a.id)}`);
+    if (!res.ok) throw new Error(`preview_${res.status}`);
+    return res.blob();
   }
 
   return (
@@ -523,27 +539,49 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       <FileTree
         load={loadLevel}
         reloadKey={`${reload}|${hidden}|${query}`}
-        empty={<span>Загрузите файлы или подключите папку с компьютера, чтобы агент работал с ними во всех темах проекта</span>}
-        actions={(item) => item.isDir ? null : (
-          <span className="prj-file-actions">
-            <Button size="sm" variant="ghost" onClick={() => void openPreview(item.path)} title="Открыть">◧</Button>
-            <Button size="sm" variant="ghost" onClick={() => void download(item.path)} title="Скачать">↓</Button>
-            {!item.readOnly ? (
-              <Button size="sm" variant="ghost" onClick={() => void remove(item.path)} title="Удалить">✕</Button>
-            ) : (
-              <span title="Удалите файл на компьютере"><Button size="sm" variant="ghost" disabled>✕</Button></span>
-            )}
-          </span>
-        )}
+        empty={<div className="prj-pad prj-muted">Загрузите файлы или подключите папку с компьютера, чтобы агент работал с ними во всех темах проекта</div>}
+        actions={(item) => {
+          if (item.isDir) return null;
+          const kind = previewKind({ fileName: item.name }, office);
+          return (
+            <span className="prj-file-actions">
+              {kind && (
+                <button className="iconbtn" title="Открыть" aria-label={`Открыть ${item.name}`} onClick={() => setViewing(attachmentFor(item))}>
+                  <Icon name={previewIcon(kind)} size={15} />
+                </button>
+              )}
+              <button className="iconbtn" title="Скачать" aria-label={`Скачать ${item.name}`} onClick={() => void download(item.path)}>
+                <Icon name="download" size={15} />
+              </button>
+              {!item.readOnly ? (
+                <button className="iconbtn" title="Удалить" aria-label={`Удалить ${item.name}`} onClick={() => void remove(item.path)}>
+                  <Icon name="trash" size={15} />
+                </button>
+              ) : (
+                <span title="Удалите файл на компьютере">
+                  <button className="iconbtn" disabled aria-label={`Удалить ${item.name}`}><Icon name="trash" size={15} /></button>
+                </span>
+              )}
+            </span>
+          );
+        }}
       />
-      {preview && (
-        <Modal title={preview.path} onClose={() => { if (preview.url) URL.revokeObjectURL(preview.url); setPreview(null); }} footer={<Button onClick={() => { if (preview.url) URL.revokeObjectURL(preview.url); setPreview(null); }}>Закрыть</Button>}>
-          {preview.url ? <img src={preview.url} alt={preview.path} style={{ maxWidth: "100%" }} /> : <pre className="prj-preview">{preview.text}</pre>}
-        </Modal>
+      {viewing && (
+        <AttachmentPreview
+          a={viewing}
+          load={loadFile}
+          loadPreview={office ? (a) => loadProjectOfficePreview(ctx, project.id, a.id, a.fileName) : undefined}
+          onClose={() => setViewing(null)}
+        />
       )}
       {mountOpen && <MountModal ctx={ctx} project={project} fullAccessEnabled={limits.fullAccessEnabled} onClose={() => setMountOpen(false)} onStarted={async () => { setMountOpen(false); onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)); setReload((v) => v + 1); }} />}
     </div>
   );
+}
+
+/** A periodic sync with nothing new must not remount the file tree: that would flash the list. */
+function syncChanged(res: SyncResult): boolean {
+  return res.uploaded + res.downloaded + res.conflicts + res.deleted > 0;
 }
 
 function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, error }: {

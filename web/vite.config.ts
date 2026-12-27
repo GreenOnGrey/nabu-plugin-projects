@@ -20,7 +20,7 @@ export default defineConfig({
         "react/jsx-runtime": { singleton: true, strictVersion: false },
         i18next: { singleton: true, strictVersion: false },
         "react-i18next": { singleton: true, strictVersion: false },
-        "@green-on-grey/ui-kit": { singleton: true, requiredVersion: "^1.46.0" },
+        "@green-on-grey/ui-kit": { singleton: true, requiredVersion: "^1.48.0" },
       },
       manifest: false,
       dts: false,
