@@ -4,28 +4,47 @@ import { pluginCall, type PluginHostContext, type Project, type Topic } from "./
 import { projectTitle, relativeTime } from "./lib";
 import "./styles.css";
 
-export default function ChatNav(ctx: PluginHostContext) {
+type ChatNavProps = PluginHostContext & { conversationId?: string | null; projectId?: string | null };
+
+export default function ChatNav(ctx: ChatNavProps) {
   const [items, setItems] = useState<Project[]>([]);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("prj-nav-collapsed") === "1"; } catch { return false; }
   });
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [expanded, setExpanded] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? ctx.projectId ?? null;
+  });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const selected = typeof window !== "undefined" ? window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
+  const routeProject = typeof window !== "undefined" ? window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
+  const activeProject = routeProject ?? ctx.projectId ?? null;
   const currentChat = typeof window !== "undefined" ? window.location.pathname.match(/^\/chat\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
 
   const load = useCallback(async () => {
     try { setItems(await pluginCall<Project[]>(ctx, "GET", "/projects")); } catch { /* hidden when unavailable */ }
   }, [ctx.apiFetch, ctx.user.id]);
 
-  useEffect(() => { void load(); }, [load, selected]);
+  useEffect(() => { void load(); }, [load, expanded]);
   useEffect(() => {
-    if (!selected) { setTopics([]); return; }
-    pluginCall<Topic[]>(ctx, "GET", `/projects/${selected}/topics`).then(setTopics).catch(() => setTopics([]));
-  }, [ctx.apiFetch, ctx.user.id, selected]);
+    if (activeProject) setExpanded(activeProject);
+  }, [activeProject]);
+  useEffect(() => {
+    if (!expanded) { setTopics([]); return; }
+    pluginCall<Topic[]>(ctx, "GET", `/projects/${expanded}/topics`).then(setTopics).catch(() => setTopics([]));
+  }, [ctx.apiFetch, ctx.user.id, expanded]);
+
+  function toggleProject(id: string) {
+    setExpanded((cur) => cur === id ? null : id);
+  }
+
+  function openProject(id: string) {
+    setExpanded(id);
+    ctx.navigate(`/plugins/projects/${id}`);
+  }
 
   function toggle() {
     setCollapsed((v) => {
@@ -41,7 +60,7 @@ export default function ChatNav(ctx: PluginHostContext) {
     setCreateError(null);
     try {
       const p = await pluginCall<Project>(ctx, "POST", "/projects", { name: name.trim() });
-      setName(""); setCreating(false); await load(); ctx.navigate(`/plugins/projects/${p.id}`);
+      setName(""); setCreating(false); await load(); setExpanded(p.id); ctx.navigate(`/plugins/projects/${p.id}`);
     } catch (e) {
       const code = (e as { code?: string }).code;
       setCreateError(code === "project_name_taken" ? "Проект с таким названием уже есть" : code === "project_limit_exceeded" ? "Достигнут лимит проектов" : code === "invalid_project_name" ? "Название от 1 до 80 символов" : "Не удалось создать проект");
@@ -70,10 +89,16 @@ export default function ChatNav(ctx: PluginHostContext) {
           {items.length === 0 && !creating && <div className="prj-nav-empty">Проектов пока нет</div>}
           {items.map((p) => (
             <div key={p.id}>
-              <button className={`prj-nav-item${selected === p.id ? " on" : ""}`} onClick={() => ctx.navigate(`/plugins/projects/${p.id}`)}>
-                <span>{selected === p.id ? "▾" : "▸"}</span> {projectTitle(p)}
-              </button>
-              {selected === p.id && topics.filter((t) => !t.archived).map((t) => {
+              <div className={`prj-nav-item${activeProject === p.id || expanded === p.id ? " on" : ""}`}>
+                <button className="prj-nav-item-toggle" aria-expanded={expanded === p.id} onClick={() => toggleProject(p.id)}>
+                  <span>{expanded === p.id ? "▾" : "▸"}</span>
+                  <span className="prj-nav-name">{projectTitle(p)}</span>
+                </button>
+                <button className="prj-nav-open" title="Открыть проект" aria-label="Открыть проект" onClick={() => openProject(p.id)}>
+                  <Icon name="expand" size={13} />
+                </button>
+              </div>
+              {expanded === p.id && topics.filter((t) => !t.archived).map((t) => {
                 const when = relativeTime(t.lastMessageAt, ctx.locale);
                 return (
                   <div key={t.id} className="prj-nav-sub">
