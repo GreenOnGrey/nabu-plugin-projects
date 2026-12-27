@@ -138,6 +138,9 @@ func (s *Server) startMount(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to start mount")
 		return
 	}
+	if status != "active" || mode != in.Mode {
+		s.coreSetWorkspaceState(r.Context(), uid, pid, in.Mode, "active", false)
+	}
 	s.audit(r.Context(), &uid, "project.mount.started", &pid, in.Mode, "ok", "")
 	m, _ := s.readMount(r.Context(), pid)
 	writeJSONStatus(w, http.StatusCreated, m)
@@ -165,6 +168,7 @@ func (s *Server) stopMount(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to stop mount")
 		return
 	}
+	s.coreSetWorkspaceState(r.Context(), uid, pid, p.Mount.Mode, "none", false)
 	s.audit(r.Context(), &uid, "project.mount.stopped", &pid, p.Mount.Mode, "ok", "")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -226,6 +230,7 @@ func (s *Server) changeMountMode(w http.ResponseWriter, r *http.Request) {
 	if in.Mode == "read_only" && cur.Status == "paused_by_admin" {
 		_, _ = s.pool.Exec(r.Context(), `UPDATE project_mounts SET status = 'active', updated_at = now() WHERE project_id = $1`, pid)
 	}
+	s.coreSetWorkspaceState(r.Context(), uid, pid, in.Mode, "active", false)
 	s.audit(r.Context(), &uid, "project.mount.mode_changed", &pid, in.Mode, "ok", "")
 	m, _ := s.readMount(r.Context(), pid)
 	writeJSON(w, m)
