@@ -12,6 +12,8 @@ ui:
     - { key: project-context, export: ./chat-context }
   adminSections:
     - { key: projects-admin, labelKey: admin.projects.title, icon: folder }
+  spaceSections:
+    - { key: projects, root: .projects, labelKey: space.blocks.projects, icon: box, order: 30, readOnly: true }
 mcp: { url: /mcp }
 jobKinds:
   - { kind: projects.stats_snapshot, timeoutSec: 300, maxAttempts: 3 }

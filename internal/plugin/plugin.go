@@ -35,6 +35,7 @@ func (c Config) Manifest() map[string]any {
 			"chatNav":       []map[string]any{{"key": "projects", "export": "./chat-nav", "labelKey": "nav.projects", "before": "topics"}},
 			"chatContext":   []map[string]any{{"key": "project-context", "export": "./chat-context"}},
 			"adminSections": []map[string]any{{"key": "projects-admin", "labelKey": "admin.projects.title", "icon": "folder"}},
+			"spaceSections": []map[string]any{{"key": "projects", "root": ".projects", "labelKey": "space.blocks.projects", "icon": "box", "order": 30, "readOnly": true}},
 		},
 		"mcp":       map[string]any{"url": "/mcp"},
 		"jobKinds":  []map[string]any{{"kind": "projects.stats_snapshot", "timeoutSec": 300, "maxAttempts": 3}},

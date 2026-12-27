@@ -5,14 +5,15 @@ import { ApiError, formatBytes, formatDate, pluginCall, type PluginHostContext, 
 export default function AdminPage({ ctx }: { ctx: PluginHostContext }) {
   const [tab, setTab] = useState<"settings" | "stats">("settings");
   return (
-    <main className="prj-page">
-      <h1>Проекты</h1>
+    <div className="prj-admin-page">
+      <h2 style={{ margin: 0 }}>Проекты</h2>
+      <p className="lead">Лимиты проектов, доступность монтирования и статистика по дням.</p>
       <div className="prj-tabs prj-admin-tabs" role="tablist">
         <button role="tab" aria-selected={tab === "settings"} className={tab === "settings" ? "on" : ""} onClick={() => setTab("settings")}>Настройки</button>
         <button role="tab" aria-selected={tab === "stats"} className={tab === "stats" ? "on" : ""} onClick={() => setTab("stats")}>Статистика</button>
       </div>
       {tab === "settings" ? <SettingsTab ctx={ctx} /> : <StatsTab ctx={ctx} />}
-    </main>
+    </div>
   );
 }
 

@@ -1,4 +1,6 @@
 .prj-page{max-width:1040px;margin:0 auto;padding:24px}
+.prj-admin-page{display:flex;flex-direction:column;gap:12px;width:100%;min-width:0}
+.prj-admin-page .prj-panel{max-width:none}
 .prj-head,.prj-project-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
 .prj-head h1,.prj-project-head h1{font-size:22px;margin:0}
 .prj-create{display:flex;gap:8px;margin-left:auto}
