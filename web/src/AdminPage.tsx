@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Loading } from "@green-on-grey/ui-kit";
+import { Button, Empty, Loading, Switch } from "@green-on-grey/ui-kit";
 import { ApiError, formatBytes, formatDate, pluginCall, type PluginHostContext, type Settings, type Stats } from "./api";
 
 export default function AdminPage({ ctx }: { ctx: PluginHostContext }) {
@@ -48,8 +48,12 @@ function SettingsTab({ ctx }: { ctx: PluginHostContext }) {
       <label className="prj-label">Максимум активных тем в проекте</label>
       <input className="prj-input" type="number" min={1} max={100} value={settings.maxActiveTopicsPerProject} onChange={(e) => setSettings({ ...settings, maxActiveTopicsPerProject: Number(e.target.value) })} />
       <p className="prj-hint">От 1 до 100. Архивные темы не считаются.</p>
-      <label className="prj-check prj-check-block"><input type="checkbox" checked={settings.mountingEnabled} onChange={(e) => setSettings({ ...settings, mountingEnabled: e.target.checked })} /><span><b>Монтирование доступно</b><br /><span className="prj-hint">Выключение приостанавливает синхронизацию, файлы и привязка сохраняются.</span></span></label>
-      <label className="prj-check prj-check-block"><input type="checkbox" checked={settings.fullAccessEnabled} onChange={(e) => setSettings({ ...settings, fullAccessEnabled: e.target.checked })} /><span><b>Полный доступ доступен</b><br /><span className="prj-hint">Выключено по умолчанию. Активные полные монтирования требуют переключения в чтение или отмонтирования.</span></span></label>
+      <div className="prj-check-block">
+        <Switch on={settings.mountingEnabled} onChange={(v) => setSettings({ ...settings, mountingEnabled: v })} label={<span><b>Монтирование доступно</b><br /><span className="prj-hint">Выключение приостанавливает синхронизацию, файлы и привязка сохраняются.</span></span>} />
+      </div>
+      <div className="prj-check-block">
+        <Switch on={settings.fullAccessEnabled} onChange={(v) => setSettings({ ...settings, fullAccessEnabled: v })} label={<span><b>Полный доступ доступен</b><br /><span className="prj-hint">Выключено по умолчанию. Активные полные монтирования требуют переключения в чтение или отмонтирования.</span></span>} />
+      </div>
       <div className="prj-row prj-row-plain">
         <Button variant="primary" disabled={saving} onClick={() => void save()}>Сохранить</Button>
         {saved && <span className="prj-ok">Настройки сохранены</span>}

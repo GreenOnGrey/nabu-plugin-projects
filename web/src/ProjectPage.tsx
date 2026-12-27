@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Empty, FileTree, Loading, Modal, type FileTreeItem } from "@green-on-grey/ui-kit";
+import { Button, Empty, FileTree, Icon, Loading, Modal, Switch, type FileTreeItem } from "@green-on-grey/ui-kit";
 import {
   ApiError, CORE_FILES, call, formatDate, pluginCall,
   type Fact, type FactPage, type FileEntry, type Limits, type Mount, type PluginHostContext, type Project, type Topic, type TreePage,
@@ -9,10 +9,17 @@ import { ensurePermission, loadHandle, saveHandle, syncDirectory, type DirHandle
 
 type Tab = "files" | "instructions" | "memory";
 
+const DEFAULT_LIMITS: Limits = {
+  maxProjects: 20,
+  maxActiveTopicsPerProject: 10,
+  mountingEnabled: true,
+  fullAccessEnabled: false,
+};
+
 export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHostContext; projectId: string; onBack: () => void }) {
   const [project, setProject] = useState<Project | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
-  const [limits, setLimits] = useState<Limits>({ maxProjects: 20, maxActiveTopicsPerProject: 10 });
+  const [limits, setLimits] = useState<Limits>(DEFAULT_LIMITS);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("files");
@@ -34,7 +41,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
         pluginCall<Project>(ctx, "GET", `/projects/${projectId}`),
         pluginCall<Topic[]>(ctx, "GET", `/projects/${projectId}/topics`).catch(() => [] as Topic[]),
         call<TreePage>(ctx, "GET", `${CORE_FILES}/${projectId}/tree?showHidden=true`).catch(() => null),
-        pluginCall<Limits>(ctx, "GET", "/limits").catch(() => ({ maxProjects: 20, maxActiveTopicsPerProject: 10 })),
+        pluginCall<Limits>(ctx, "GET", "/limits").catch(() => DEFAULT_LIMITS),
       ]);
       setProject(p);
       setNameDraft(p.name);
@@ -135,7 +142,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
           <button role="tab" aria-selected={tab === "instructions"} className={tab === "instructions" ? "on" : ""} onClick={() => setTab("instructions")}>Инструкции</button>
           <button role="tab" aria-selected={tab === "memory"} className={tab === "memory" ? "on" : ""} onClick={() => setTab("memory")}>Память <span className="prj-badge">{project.factCount}</span></button>
         </div>
-        {tab === "files" && <FilesTab ctx={ctx} project={project} onProject={setProject} onFileCount={setFileCount} />}
+        {tab === "files" && <FilesTab ctx={ctx} project={project} limits={limits} onProject={setProject} onFileCount={setFileCount} />}
         {tab === "instructions" && <InstructionsTab ctx={ctx} project={project} onProject={setProject} />}
         {tab === "memory" && <MemoryTab ctx={ctx} project={project} onProject={setProject} />}
       </section>
@@ -359,7 +366,7 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
   );
 }
 
-function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostContext; project: Project; onProject: (p: Project) => void; onFileCount: (n: number) => void }) {
+function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: PluginHostContext; project: Project; limits: Limits; onProject: (p: Project) => void; onFileCount: (n: number) => void }) {
   const [reload, setReload] = useState(0);
   const [hidden, setHidden] = useState(false);
   const [query, setQuery] = useState("");
@@ -496,18 +503,22 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
     <div>
       <div className="prj-toolbar">
         <input className="prj-input prj-grow" placeholder="Поиск по имени и пути" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <label className="prj-check"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Скрытые</label>
+        <Switch on={hidden} onChange={setHidden} label="Скрытые" />
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => void upload(e.target.files)} />
-        <Button size="sm" onClick={() => fileInput.current?.click()}>↑ Загрузить</Button>
+        <Button size="sm" onClick={() => fileInput.current?.click()}><Icon name="upload" size={14} />Загрузить</Button>
         {supportsFs ? (
-          <Button size="sm" onClick={() => { setMountError(null); setMountOpen(true); }}>Подключить папку</Button>
+          <span title={!limits.mountingEnabled ? "Монтирование отключено администратором" : undefined}>
+            <Button size="sm" disabled={!limits.mountingEnabled} onClick={() => { setMountError(null); setMountOpen(true); }}>
+              <Icon name="plug" size={14} />Подключить папку
+            </Button>
+          </span>
         ) : (
           <span title="Браузер не поддерживает доступ к папкам компьютера. Загрузите файлы вручную">
-            <Button size="sm" disabled>Подключить папку</Button>
+            <Button size="sm" disabled><Icon name="plug" size={14} />Подключить папку</Button>
           </span>
         )}
       </div>
-      <MountBanner mount={project.mount} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} error={mountError} />
+      <MountBanner mount={project.mount} limits={limits} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} error={mountError} />
       {error && <p className="prj-error prj-pad">{error}</p>}
       <FileTree
         load={loadLevel}
@@ -530,32 +541,45 @@ function FilesTab({ ctx, project, onProject, onFileCount }: { ctx: PluginHostCon
           {preview.url ? <img src={preview.url} alt={preview.path} style={{ maxWidth: "100%" }} /> : <pre className="prj-preview">{preview.text}</pre>}
         </Modal>
       )}
-      {mountOpen && <MountModal ctx={ctx} project={project} onClose={() => setMountOpen(false)} onStarted={async () => { setMountOpen(false); onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)); setReload((v) => v + 1); }} />}
+      {mountOpen && <MountModal ctx={ctx} project={project} fullAccessEnabled={limits.fullAccessEnabled} onClose={() => setMountOpen(false)} onStarted={async () => { setMountOpen(false); onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)); setReload((v) => v + 1); }} />}
     </div>
   );
 }
 
-function MountBanner({ mount, onStop, onSync, onSwitchMode, syncStatus, error }: { mount: Mount; onStop: () => void; onSync: () => void; onSwitchMode: () => void; syncStatus: string | null; error: string | null }) {
+function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, error }: {
+  mount: Mount; limits: Limits; onStop: () => void; onSync: () => void; onSwitchMode: () => void; syncStatus: string | null; error: string | null;
+}) {
   if (mount.status === "none" && !error && !syncStatus) return null;
+  const canSync = mount.status !== "none" && mount.status !== "paused_by_admin" && limits.mountingEnabled;
+  const canSwitch = mount.status !== "none" && limits.mountingEnabled && (mount.mode === "full_access" || limits.fullAccessEnabled);
   return (
     <div className="prj-banner">
       <b>Монтирование:</b> {mount.status === "active" ? "Активно" : mount.status === "paused_by_admin" ? "Приостановлено администратором" : mount.status}
       {mount.mode === "full_access" ? " · полный доступ" : " · только чтение"}
       {syncStatus && <span className="prj-muted">{syncStatus}</span>}
       <span className="prj-grow" />
-      {mount.status !== "none" && <Button size="sm" onClick={onSync}>Синхронизировать сейчас</Button>}
-      {mount.status !== "none" && mount.status !== "paused_by_admin" && <Button size="sm" onClick={onSwitchMode}>{mount.mode === "full_access" ? "Только чтение" : "Полный доступ"}</Button>}
+      {canSync && <Button size="sm" onClick={onSync}>Синхронизировать сейчас</Button>}
+      {canSwitch && <Button size="sm" onClick={onSwitchMode}>{mount.mode === "full_access" ? "Только чтение" : "Полный доступ"}</Button>}
       {mount.status !== "none" && <Button size="sm" onClick={onStop}>Отмонтировать</Button>}
       {error && <span className="prj-error">{error}</span>}
     </div>
   );
 }
 
-function MountModal({ ctx, project, onClose, onStarted }: { ctx: PluginHostContext; project: Project; onClose: () => void; onStarted: () => void }) {
+function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
+  ctx: PluginHostContext; project: Project; fullAccessEnabled: boolean; onClose: () => void; onStarted: () => void;
+}) {
   const [mode, setMode] = useState<"read_only" | "full_access">("read_only");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!fullAccessEnabled) {
+      setMode("read_only");
+      setConfirm(false);
+    }
+  }, [fullAccessEnabled]);
 
   async function pick() {
     setError(null);
@@ -601,14 +625,17 @@ function MountModal({ ctx, project, onClose, onStarted }: { ctx: PluginHostConte
         <input type="radio" checked={mode === "read_only"} onChange={() => setMode("read_only")} />
         <span><b>Только чтение</b><br /><span className="prj-muted">Файлы с компьютера защищены от изменений агентом. Новые файлы агента и загруженные в вебе можно менять.</span></span>
       </label>
-      <label className={`prj-opt${mode === "full_access" ? " on" : ""}`}>
-        <input type="radio" checked={mode === "full_access"} onChange={() => setMode("full_access")} />
-        <span><b>Полный доступ</b><br /><span className="prj-muted">Агент сможет изменять, переименовывать, перемещать и удалять файлы на вашем компьютере.</span></span>
+      <label className={`prj-opt${mode === "full_access" ? " on" : ""}${!fullAccessEnabled ? " prj-opt-off" : ""}`}>
+        <input type="radio" disabled={!fullAccessEnabled} checked={mode === "full_access"} onChange={() => setMode("full_access")} />
+        <span>
+          <b>Полный доступ</b>{!fullAccessEnabled && <span className="prj-muted"> · Отключено администратором</span>}<br />
+          <span className="prj-muted">Агент сможет изменять, переименовывать, перемещать и удалять файлы на вашем компьютере.</span>
+        </span>
       </label>
-      {mode === "full_access" && (
+      {fullAccessEnabled && mode === "full_access" && (
         <>
           <p className="prj-warn">Изменения синхронизируются в обе стороны, включая удаление файлов на компьютере.</p>
-          <label className="prj-check"><input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Понимаю, что агент сможет менять файлы на компьютере</label>
+          <Switch on={confirm} onChange={setConfirm} label="Понимаю, что агент сможет менять файлы на компьютере" />
         </>
       )}
       {error && <p className="prj-error">{error} {error.includes("одинаковыми") && <Button size="sm" onClick={() => void keepBoth()}>Оставить обе версии</Button>}</p>}
