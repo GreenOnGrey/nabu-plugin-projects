@@ -11,6 +11,8 @@ export default function ChatNav({ ctx }: { ctx: PluginHostContext }) {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const selected = typeof window !== "undefined" ? window.location.pathname.match(/\/plugins\/projects\/([0-9a-f-]{36})/i)?.[1] ?? null : null;
 
   const load = useCallback(async () => {
@@ -32,26 +34,39 @@ export default function ChatNav({ ctx }: { ctx: PluginHostContext }) {
   }
 
   async function create() {
-    if (!name.trim()) return;
+    if (!name.trim() || pending) return;
+    setPending(true);
+    setCreateError(null);
     try {
-      const p = await pluginCall<Project>(ctx, "POST", "/projects", { name });
+      const p = await pluginCall<Project>(ctx, "POST", "/projects", { name: name.trim() });
       setName(""); setCreating(false); await load(); ctx.navigate(`/plugins/projects/${p.id}`);
-    } catch { /* error stays in form */ }
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      setCreateError(code === "project_name_taken" ? "Проект с таким названием уже есть" : code === "project_limit_exceeded" ? "Достигнут лимит проектов" : code === "invalid_project_name" ? "Название от 1 до 80 символов" : "Не удалось создать проект");
+    } finally { setPending(false); }
   }
 
   return (
     <div className="prj-nav">
       <div className="prj-nav-head">
         <button className="prj-nav-toggle" onClick={toggle} aria-expanded={!collapsed}>{collapsed ? "▸" : "▾"} Проекты</button>
-        <button className="prj-nav-plus" title="Создать проект" onClick={() => setCreating((v) => !v)}>＋</button>
+        <button className="prj-nav-plus" title="Создать проект" onClick={() => { setCreateError(null); setCreating((v) => !v); }}>＋</button>
       </div>
       {!collapsed && (
         <>
           {creating && (
-            <div className="prj-nav-create">
+            <form className="prj-nav-create" onSubmit={(e) => { e.preventDefault(); void create(); }}>
               <input className="prj-input prj-nav-input" autoFocus placeholder="Название" value={name} maxLength={80}
-                onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void create(); if (e.key === "Escape") setCreating(false); }} />
-            </div>
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") { setCreating(false); setCreateError(null); }
+                  if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void create(); }
+                }} />
+              <div className="prj-nav-create-row">
+                <button type="submit" className="btn primary sm" disabled={pending || !name.trim()}>{pending ? "…" : "Создать"}</button>
+                {createError && <span className="prj-error">{createError}</span>}
+              </div>
+            </form>
           )}
           {items.length === 0 && !creating && <div className="prj-nav-empty">Проектов пока нет</div>}
           {items.map((p) => (
