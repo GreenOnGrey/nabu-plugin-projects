@@ -55,12 +55,23 @@ export default function ChatNav(ctx: ChatNavProps) {
     ctx.navigate(`/plugins/projects/${id}`);
   }
 
+  function setCollapsedState(next: boolean) {
+    setCollapsed(next);
+    try { localStorage.setItem("prj-nav-collapsed", next ? "1" : "0"); } catch { /* private mode */ }
+  }
+
   function toggle() {
-    setCollapsed((v) => {
-      const next = !v;
-      try { localStorage.setItem("prj-nav-collapsed", next ? "1" : "0"); } catch { /* private mode */ }
-      return next;
-    });
+    setCollapsedState(!collapsed);
+  }
+
+  function openCreate() {
+    setCreateError(null);
+    if (collapsed) {
+      setCollapsedState(false);
+      setCreating(true);
+      return;
+    }
+    setCreating((v) => !v);
   }
 
   async function create() {
@@ -80,7 +91,7 @@ export default function ChatNav(ctx: ChatNavProps) {
     <div className="prj-nav">
       <div className="prj-nav-head">
         <button className="prj-nav-toggle" onClick={toggle} aria-expanded={!collapsed}>{collapsed ? "▸" : "▾"} Проекты</button>
-        <button className="prj-nav-plus" title="Создать проект" onClick={() => { setCreateError(null); setCreating((v) => !v); }}>＋</button>
+        <button className="prj-nav-plus" title="Создать проект" onClick={openCreate}>＋</button>
       </div>
       {!collapsed && (
         <>
