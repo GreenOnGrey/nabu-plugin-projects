@@ -19,6 +19,8 @@ const DEFAULT_LIMITS: Limits = {
   fullAccessEnabled: false,
 };
 
+const PERMISSION_LOST_STATUS = "Нет доступа к каталогу. Синхронизируйте его заново или отмонтируйте.";
+
 export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHostContext; projectId: string; onBack: () => void }) {
   const [project, setProject] = useState<Project | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -37,8 +39,18 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
   const [deletingTopic, setDeletingTopic] = useState<Topic | null>(null);
   const [unsavedExit, setUnsavedExit] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncStatusError, setSyncStatusError] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
   const [reloadSignal, setReloadSignal] = useState(0);
+  const reportMountError = (code: string | null) => {
+    if (code === "permission_lost") {
+      setMountError(null);
+      setSyncStatusError(true);
+      setSyncStatus(PERMISSION_LOST_STATUS);
+      return;
+    }
+    setMountError(code);
+  };
 
   useEffect(() => {
     if (!ctx.onEvent) return;
@@ -57,27 +69,38 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
   }, [ctx.onEvent, projectId]);
 
   const sync = useProjectMountSync(ctx, project, {
-    onStatus: (s) => setSyncStatus(s),
-    onProgress: (p) => setSyncStatus(progressText(p)),
+    onStatus: (s) => { setSyncStatusError(false); setSyncStatus(s); },
+    onProgress: (p) => { setSyncStatusError(false); setSyncStatus(progressText(p)); },
     onOutcome: (outcome) => {
       if (outcome.leaseBusy) {
+        setSyncStatusError(false);
         setSyncStatus("Синхронизация идёт в другой вкладке");
         return;
       }
       if (outcome.permissionLost) {
-        setMountError("permission_lost");
-        setSyncStatus("Нет доступа к каталогу");
+        reportMountError("permission_lost");
         return;
       }
       if (!outcome.result) return;
       const res = outcome.result;
+      if (res.errors[0] === "permission_lost") {
+        reportMountError("permission_lost");
+        return;
+      }
       setMountError(null);
+      setSyncStatusError(false);
       if (res.errors.length) setMountError(res.errors[0]);
       setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
       if (syncChanged(res)) setReloadSignal((v) => v + 1);
     },
     onError: (err) => {
-      setMountError(err instanceof Error ? err.message : "sync_failed");
+      const code = err instanceof Error ? err.message : "sync_failed";
+      if (code === "permission_lost") {
+        reportMountError(code);
+        return;
+      }
+      setSyncStatusError(false);
+      setMountError(code);
       setSyncStatus(null);
     },
   });
@@ -196,8 +219,8 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
         {tab === "files" && (
           <FilesTab
             ctx={ctx} project={project} limits={limits} onProject={setProject} onFileCount={setFileCount}
-            syncStatus={syncStatus} mountError={mountError} reloadSignal={reloadSignal}
-            onSyncStatus={setSyncStatus} onMountError={setMountError}
+            syncStatus={syncStatus} syncStatusError={syncStatusError} mountError={mountError} reloadSignal={reloadSignal}
+            onSyncStatus={setSyncStatus} onSyncError={setSyncStatusError} onMountError={reportMountError}
             onSyncTriggered={sync.triggerNow} onSyncAbort={sync.abort} onSyncStop={sync.stop}
           />
         )}
@@ -454,12 +477,13 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
 }
 
 function FilesTab({
-  ctx, project, limits, onProject, onFileCount, syncStatus, mountError, reloadSignal,
-  onSyncStatus, onMountError, onSyncTriggered, onSyncAbort, onSyncStop,
+  ctx, project, limits, onProject, onFileCount, syncStatus, syncStatusError, mountError, reloadSignal,
+  onSyncStatus, onSyncError, onMountError, onSyncTriggered, onSyncAbort, onSyncStop,
 }: {
   ctx: PluginHostContext; project: Project; limits: Limits; onProject: (p: Project) => void; onFileCount: (n: number) => void;
-  syncStatus: string | null; mountError: string | null; reloadSignal: number;
-  onSyncStatus: (status: string | null) => void; onMountError: (error: string | null) => void;
+  syncStatus: string | null; syncStatusError: boolean; mountError: string | null; reloadSignal: number;
+  onSyncStatus: (status: string | null) => void; onSyncError: (error: boolean) => void;
+  onMountError: (error: string | null) => void;
   onSyncTriggered: () => void; onSyncAbort: () => Promise<void>; onSyncStop: () => void;
 }) {
   const [reload, setReload] = useState(0);
@@ -475,6 +499,7 @@ function FilesTab({
 
   async function syncNow() {
     onMountError(null);
+    onSyncError(false);
     try {
       const handle = await loadHandle(project.id);
       if (!handle) throw new Error("handle_missing");
@@ -483,8 +508,9 @@ function FilesTab({
       onSyncStatus("Синхронизация…");
       onSyncTriggered();
     } catch (e) {
-      onMountError(e instanceof Error ? e.message : "sync_failed");
-      onSyncStatus(null);
+      const code = e instanceof Error ? e.message : "sync_failed";
+      onMountError(code);
+      if (code !== "permission_lost") onSyncStatus(null);
     }
   }
 
@@ -539,6 +565,8 @@ function FilesTab({
       await onSyncAbort();
       await pluginCall(ctx, "DELETE", `/projects/${project.id}/mount`);
       onSyncStop();
+      onSyncStatus(null);
+      onSyncError(false);
       await clearSnapshot(project.id);
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
       setReload((v) => v + 1);
@@ -590,7 +618,7 @@ function FilesTab({
           </>
         )}
       </div>
-      <MountBanner mount={project.mount} limits={limits} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} error={mountError} />
+      <MountBanner mount={project.mount} limits={limits} onStop={() => void stopMount()} onSync={() => void syncNow()} onSwitchMode={() => void switchMode()} syncStatus={syncStatus} syncStatusError={syncStatusError} error={mountError} />
       {error && <p className="prj-error prj-pad">{error}</p>}
       <FileTree
         load={loadLevel}
@@ -657,8 +685,9 @@ function progressText(p: SyncProgress): string {
   }
 }
 
-function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, error }: {
-  mount: Mount; limits: Limits; onStop: () => void; onSync: () => void; onSwitchMode: () => void; syncStatus: string | null; error: string | null;
+function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, syncStatusError, error }: {
+  mount: Mount; limits: Limits; onStop: () => void; onSync: () => void; onSwitchMode: () => void;
+  syncStatus: string | null; syncStatusError: boolean; error: string | null;
 }) {
   if (mount.status === "none" && !error && !syncStatus) return null;
   const canSync = mount.status !== "none" && mount.status !== "paused_by_admin" && limits.mountingEnabled;
@@ -670,7 +699,7 @@ function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, 
           <b>Монтирование:</b> {mount.status === "active" ? "Активно" : mount.status === "paused_by_admin" ? "Приостановлено администратором" : mount.status}
           {mount.mode === "full_access" ? " · полный доступ" : " · только чтение"}
         </div>
-        {syncStatus && <span className="prj-muted">{syncStatus}</span>}
+        {syncStatus && <span className={syncStatusError ? "prj-error" : "prj-muted"}>{syncStatus}</span>}
       </div>
       <div className="prj-banner-actions">
         {canSync && <Button size="sm" onClick={onSync}>Синхронизировать</Button>}
