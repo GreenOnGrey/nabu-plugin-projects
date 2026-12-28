@@ -357,6 +357,7 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) {
 			facts = append(facts, *f)
 		}
 	}
+	s.markSourceAvailability(r.Context(), uid, pid, facts)
 	instructions := ""
 	if p.Instructions != nil {
 		instructions = *p.Instructions

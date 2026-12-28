@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -164,6 +165,53 @@ func TestMCPToolsDeclareInputSchema(t *testing.T) {
 				t.Fatalf("%s required = %v", tool.Name, got)
 			}
 		}
+	}
+}
+
+// FTR.NAB.PRJ-0001 R17: a fact's source is available while its topic exists
+// (active or archived) and is marked deleted only after the core removes it.
+func TestMarkSourceAvailability(t *testing.T) {
+	uid, pid := uuid.New(), uuid.New()
+	active, archived, deleted := uuid.New(), uuid.New(), uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/projects/"+pid.String()+"/topics" || r.URL.Query().Get("userId") != uid.String() {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]coreTopic{
+			{ID: active, Title: "Активная"},
+			{ID: archived, Title: "Архивная", Archived: true},
+		})
+	}))
+	defer srv.Close()
+	s := NewServer(Config{CoreURL: srv.URL, Secret: "secret"}, nil)
+	facts := []Fact{
+		{SourceConversationID: &active},
+		{SourceConversationID: &archived},
+		{SourceConversationID: &deleted},
+		{},
+	}
+	s.markSourceAvailability(context.Background(), uid, pid, facts)
+	if !facts[0].SourceAvailable || !facts[1].SourceAvailable {
+		t.Fatalf("existing sources marked deleted: %+v", facts)
+	}
+	if facts[2].SourceAvailable {
+		t.Fatal("deleted source marked available")
+	}
+	if facts[3].SourceAvailable {
+		t.Fatal("fact without source marked available")
+	}
+
+	// Core is unreachable: the source is not falsely shown as deleted.
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	broken := NewServer(Config{CoreURL: down.URL, Secret: "secret"}, nil)
+	unknown := []Fact{{SourceConversationID: &active}}
+	broken.markSourceAvailability(context.Background(), uid, pid, unknown)
+	if !unknown[0].SourceAvailable {
+		t.Fatal("source marked deleted while core is unavailable")
 	}
 }
 

@@ -204,6 +204,7 @@ func (s *Server) mcpSearch(ctx context.Context, uid, pid uuid.UUID, in mcpArgs) 
 		}
 		items = append(items, *f)
 	}
+	s.markSourceAvailability(ctx, uid, pid, items)
 	return marshalMCP(FactPage{Items: items, Total: total, Limit: limit, Offset: offset})
 }
 
@@ -215,7 +216,7 @@ func (s *Server) mcpAdd(ctx context.Context, uid, pid uuid.UUID, in mcpArgs) (st
 	key := factTextKey(text)
 	var existing uuid.UUID
 	if err := s.pool.QueryRow(ctx, `SELECT id FROM project_facts WHERE project_id = $1 AND text_key = $2`, pid, key).Scan(&existing); err == nil {
-		f, err := s.factByID(ctx, pid, existing)
+		f, err := s.factByID(ctx, uid, pid, existing)
 		if err != nil {
 			return "", -32603, err
 		}
@@ -242,7 +243,7 @@ func (s *Server) mcpAdd(ctx context.Context, uid, pid uuid.UUID, in mcpArgs) (st
 	if err != nil {
 		return "", -32603, err
 	}
-	f, err := s.factByID(ctx, pid, id)
+	f, err := s.factByID(ctx, uid, pid, id)
 	if err != nil {
 		return "", -32603, err
 	}
@@ -275,7 +276,7 @@ func (s *Server) mcpUpdate(ctx context.Context, uid, pid uuid.UUID, in mcpArgs) 
 	if err != nil {
 		return "", -32603, err
 	}
-	f, err := s.factByID(ctx, pid, fid)
+	f, err := s.factByID(ctx, uid, pid, fid)
 	if err != nil {
 		return "", -32603, err
 	}
