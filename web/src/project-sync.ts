@@ -86,6 +86,7 @@ export function useProjectMountSync(ctx: PluginHostContext, project: Project | n
 
   return {
     triggerNow: () => schedulerRef.current?.trigger(0),
-    abort: () => schedulerRef.current?.abort(),
+    abort: () => schedulerRef.current?.abort() ?? Promise.resolve(),
+    stop: () => schedulerRef.current?.stop(),
   };
 }

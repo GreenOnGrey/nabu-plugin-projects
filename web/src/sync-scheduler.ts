@@ -8,6 +8,7 @@ export class SyncScheduler {
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private controller: AbortController | null = null;
+  private current: Promise<void> | null = null;
 
   constructor(
     private readonly run: (signal: AbortSignal) => Promise<void>,
@@ -28,7 +29,11 @@ export class SyncScheduler {
       this.queued = true;
       return;
     }
-    void this.loop();
+    const current = this.loop();
+    this.current = current;
+    void current.finally(() => {
+      if (this.current === current) this.current = null;
+    });
   }
 
   private async loop(): Promise<void> {
@@ -52,18 +57,20 @@ export class SyncScheduler {
   }
 
   /** Cancels the pending timer and active pass but keeps the scheduler usable
-   * (for example after a pagehide or a failed unmount request). */
-  abort(): void {
+   * (for example after a pagehide or a failed unmount request). Resolves when
+   * the active pass has finished its cleanup. */
+  abort(): Promise<void> {
     this.queued = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
     this.controller?.abort();
+    return this.current ?? Promise.resolve();
   }
 
   stop(): void {
     this.stopped = true;
-    this.abort();
+    void this.abort();
   }
 }

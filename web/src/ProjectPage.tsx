@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { projectTitle } from "./lib";
 import { loadProjectOfficePreview } from "./preview";
-import { ensurePermission, loadHandle, saveHandle, type DirHandle, type SyncProgress, type SyncResult } from "./sync";
+import { clearSnapshot, ensurePermission, loadHandle, saveHandle, type DirHandle, type SyncProgress, type SyncResult } from "./sync";
 import { useProjectMountSync } from "./project-sync";
 
 type Tab = "files" | "instructions" | "memory";
@@ -198,7 +198,7 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
             ctx={ctx} project={project} limits={limits} onProject={setProject} onFileCount={setFileCount}
             syncStatus={syncStatus} mountError={mountError} reloadSignal={reloadSignal}
             onSyncStatus={setSyncStatus} onMountError={setMountError}
-            onSyncTriggered={sync.triggerNow} onSyncAbort={sync.abort}
+            onSyncTriggered={sync.triggerNow} onSyncAbort={sync.abort} onSyncStop={sync.stop}
           />
         )}
         {tab === "instructions" && <InstructionsTab ctx={ctx} project={project} onProject={setProject} />}
@@ -438,12 +438,12 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
 
 function FilesTab({
   ctx, project, limits, onProject, onFileCount, syncStatus, mountError, reloadSignal,
-  onSyncStatus, onMountError, onSyncTriggered, onSyncAbort,
+  onSyncStatus, onMountError, onSyncTriggered, onSyncAbort, onSyncStop,
 }: {
   ctx: PluginHostContext; project: Project; limits: Limits; onProject: (p: Project) => void; onFileCount: (n: number) => void;
   syncStatus: string | null; mountError: string | null; reloadSignal: number;
   onSyncStatus: (status: string | null) => void; onMountError: (error: string | null) => void;
-  onSyncTriggered: () => void; onSyncAbort: () => void;
+  onSyncTriggered: () => void; onSyncAbort: () => Promise<void>; onSyncStop: () => void;
 }) {
   const [reload, setReload] = useState(0);
   const [hidden, setHidden] = useState(false);
@@ -519,8 +519,10 @@ function FilesTab({
 
   async function stopMount() {
     try {
-      onSyncAbort();
+      await onSyncAbort();
       await pluginCall(ctx, "DELETE", `/projects/${project.id}/mount`);
+      onSyncStop();
+      await clearSnapshot(project.id);
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
       setReload((v) => v + 1);
     } catch (e) { onMountError(e instanceof ApiError ? e.code : "unmount_failed"); }
@@ -530,7 +532,7 @@ function FilesTab({
     const next = project.mount.mode === "full_access" ? "read_only" : "full_access";
     if (next === "full_access" && !window.confirm("Агент сможет изменять, переименовывать, перемещать и удалять файлы на вашем компьютере. Продолжить?")) return;
     try {
-      onSyncAbort();
+      await onSyncAbort();
       await pluginCall(ctx, "PATCH", `/projects/${project.id}/mount/mode`, { mode: next, confirmFullAccess: next === "full_access" });
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
       setReload((v) => v + 1);
@@ -693,6 +695,7 @@ function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
         clientId, mode, confirmFullAccess: mode === "full_access" ? confirm : false,
       });
       await saveHandle(project.id, handle);
+      await clearSnapshot(project.id);
       pendingHandle.current = null;
       // The modal closes now; the scheduled background sync shows progress and
       // keeps the page responsive even for a very large directory.
@@ -718,6 +721,7 @@ function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
         await saveHandle(project.id, pendingHandle.current);
         pendingHandle.current = null;
       }
+      await clearSnapshot(project.id);
       onStarted();
     } catch (e) { setError(e instanceof ApiError ? e.code : "mount_failed"); }
     finally { setBusy(false); }

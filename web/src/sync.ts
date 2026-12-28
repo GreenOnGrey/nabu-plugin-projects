@@ -25,6 +25,8 @@ interface SnapshotFile {
 interface Snapshot {
   cursor?: string;
   files: Record<string, SnapshotFile>;
+  /** A fresh mount: local files are the master copy until the first pass completes. */
+  fresh?: boolean;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -62,10 +64,23 @@ async function idbGet<T>(store: string, key: string): Promise<T | null> {
   return value;
 }
 
+async function idbDelete(store: string, key: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
 export const saveHandle = (projectId: string, handle: DirHandle) => idbPut(STORE_HANDLES, projectId, handle);
 export const loadHandle = (projectId: string) => idbGet<DirHandle>(STORE_HANDLES, projectId);
 export const loadSnapshot = (projectId: string) => idbGet<Snapshot>(STORE_SNAPSHOTS, projectId);
 export const saveSnapshot = (projectId: string, snapshot: Snapshot) => idbPut(STORE_SNAPSHOTS, projectId, snapshot);
+/** Starts a fresh mount: the first sync treats the local folder as the master copy. */
+export const clearSnapshot = (projectId: string) => idbDelete(STORE_SNAPSHOTS, projectId);
 
 export async function ensurePermission(handle: DirHandle, mode: "read" | "readwrite", request = false): Promise<boolean> {
   if (!handle.queryPermission) return true;
@@ -283,6 +298,15 @@ async function uploadFile(ctx: PluginHostContext, projectId: string, path: strin
   });
 }
 
+export function isFreshSnapshot(snapshot: Snapshot | null): boolean {
+  return snapshot === null || snapshot.fresh === true;
+}
+
+export function shouldDeleteLocalOnTombstone(freshMount: boolean, tombstones: Set<string>, path: string, prevRevision: string | undefined, localUnchanged: boolean): boolean {
+  if (freshMount) return false;
+  return tombstones.has(path) || Boolean(prevRevision && localUnchanged);
+}
+
 export async function syncDirectory(
   ctx: PluginHostContext,
   projectId: string,
@@ -301,8 +325,11 @@ export async function syncDirectory(
     return res;
   }
   onStatus?.("Сканирование файлов…");
-  const snapshot = (await loadSnapshot(projectId)) ?? { files: {} };
-  const baseCursor = snapshot.cursor ?? "";
+  const loaded = await loadSnapshot(projectId);
+  const freshMount = isFreshSnapshot(loaded);
+  const snapshot = loaded ?? { files: {} };
+  const prevFiles: Record<string, SnapshotFile> = freshMount ? {} : snapshot.files;
+  const baseCursor = freshMount ? "" : (snapshot.cursor ?? "");
   const next: Snapshot = { cursor: baseCursor, files: { ...snapshot.files } };
   const gate = createYieldGate(signal);
   const local = await scanLocal(handle, "", new Map(), gate, signal, (done, path) => progress({ phase: "scan", done, path }));
@@ -312,23 +339,26 @@ export async function syncDirectory(
   abortIfNeeded(signal);
   onStatus?.("Проверка изменений…");
   let changes: ChangesPage = { items: [], cursor: baseCursor };
+  let changesLoaded = false;
   try {
     changes = await fetchChanges(ctx, projectId, baseCursor, signal);
+    changesLoaded = true;
   } catch (e) {
     if (isSyncAbort(e)) throw e;
     /* the tree still gives the current state */
   }
-  const tombstones = new Set(changes.items.filter((c) => c.deleted).map((c) => c.path));
+  const tombstones = new Set<string>(freshMount || !changesLoaded ? [] : changes.items.filter((c) => c.deleted).map((c) => c.path));
   const taken = new Set<string>([...local.keys(), ...remote.keys()]);
+  const uploadedPaths = new Set<string>();
   let lastSave = Date.now();
   let dirty = false;
-  const persist = async (cursor: string) => {
-    await saveSnapshot(projectId, { cursor, files: { ...next.files } }).catch(() => undefined);
+  const persist = async (cursor: string, fresh = false) => {
+    await saveSnapshot(projectId, { cursor, files: { ...next.files }, ...(fresh ? { fresh: true } : {}) }).catch(() => undefined);
     lastSave = Date.now();
     dirty = false;
   };
   const maybeSave = async () => {
-    if (dirty && Date.now() - lastSave >= SNAPSHOT_INTERVAL_MS) await persist(baseCursor);
+    if (dirty && Date.now() - lastSave >= SNAPSHOT_INTERVAL_MS) await persist(baseCursor, freshMount);
   };
   let completed = false;
   try {
@@ -337,7 +367,7 @@ export async function syncDirectory(
       abortIfNeeded(signal);
       await gate();
       const [path, file] = localEntries[index];
-      const prev = snapshot.files[path];
+      const prev = prevFiles[path];
       const remoteEntry = remote.get(path);
       const localUnchanged = Boolean(prev && prev.size === file.size && prev.lastModified === file.lastModified);
       // The server has a newer revision while the local copy is unchanged:
@@ -361,7 +391,7 @@ export async function syncDirectory(
         progress({ phase: "upload", done: index + 1, total: localEntries.length, path });
         continue;
       }
-      if (!remoteEntry && (tombstones.has(path) || (prev?.revisionId && localUnchanged))) {
+      if (!remoteEntry && shouldDeleteLocalOnTombstone(freshMount, tombstones, path, prev?.revisionId, localUnchanged)) {
         abortIfNeeded(signal);
         await removeLocal(handle, path).catch(() => undefined);
         delete next.files[path];
@@ -388,6 +418,7 @@ export async function syncDirectory(
         } else if (response.ok) {
           const data = await response.json().catch(() => null);
           res.uploaded++;
+          uploadedPaths.add(path);
           next.files[path] = { revisionId: data?.currentRevisionId, size: file.size, lastModified: file.lastModified };
           dirty = true;
         } else if (response.status === 403) {
@@ -408,9 +439,13 @@ export async function syncDirectory(
       abortIfNeeded(signal);
       await gate();
       const [path, entry] = remoteEntries[index];
-      const prev = snapshot.files[path];
+      const prev = prevFiles[path];
       const localFile = local.get(path);
       if (localFile) {
+        if (uploadedPaths.has(path)) {
+          progress({ phase: "download", done: index + 1, total: remoteEntries.length, path });
+          continue;
+        }
         if (prev?.revisionId !== entry.currentRevisionId) {
           const localUnchanged = Boolean(prev && prev.size === localFile.size && prev.lastModified === localFile.lastModified);
           if (localUnchanged || !prev) {
@@ -485,6 +520,7 @@ export async function syncDirectory(
     progress({ phase: "download", done: remoteEntries.length, total: remoteEntries.length }, true);
     return res;
   } finally {
-    await persist(completed ? (changes.cursor || next.cursor || baseCursor) : baseCursor);
+    const keepFresh = freshMount && (!completed || !changesLoaded);
+    await persist(completed && !keepFresh ? (changes.cursor || next.cursor || baseCursor) : baseCursor, keepFresh);
   }
 }
