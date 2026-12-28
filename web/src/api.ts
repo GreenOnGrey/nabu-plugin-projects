@@ -10,6 +10,7 @@ export interface PluginHostContext {
   navigate: (path: string) => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
   apiUrl: (path: string) => string;
+  onEvent?: (type: string, handler: (data: unknown) => void) => () => void;
 }
 
 export const API = "/api/v1/plugins/projects";
@@ -141,7 +142,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function call<T>(ctx: PluginHostContext, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+export async function call<T>(ctx: PluginHostContext, method: string, path: string, body?: unknown, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
   const res = await ctx.apiFetch(path, {
     method,
     headers: {
@@ -149,6 +150,7 @@ export async function call<T>(ctx: PluginHostContext, method: string, path: stri
       ...(headers ?? {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => undefined);

@@ -7,7 +7,8 @@ import {
 } from "./api";
 import { projectTitle } from "./lib";
 import { loadProjectOfficePreview } from "./preview";
-import { ensurePermission, loadHandle, saveHandle, syncDirectory, type DirHandle, type SyncResult } from "./sync";
+import { ensurePermission, loadHandle, saveHandle, type DirHandle, type SyncProgress, type SyncResult } from "./sync";
+import { useProjectMountSync } from "./project-sync";
 
 type Tab = "files" | "instructions" | "memory";
 
@@ -35,6 +36,51 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
   const [topicError, setTopicError] = useState<string | null>(null);
   const [deletingTopic, setDeletingTopic] = useState<Topic | null>(null);
   const [unsavedExit, setUnsavedExit] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [mountError, setMountError] = useState<string | null>(null);
+  const [reloadSignal, setReloadSignal] = useState(0);
+
+  useEffect(() => {
+    if (!ctx.onEvent) return;
+    let timer: number | undefined;
+    const off = ctx.onEvent("space.state", () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        setReloadSignal((v) => v + 1);
+      }, 180);
+    });
+    return () => {
+      off();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [ctx.onEvent, projectId]);
+
+  const sync = useProjectMountSync(ctx, project, {
+    onStatus: (s) => setSyncStatus(s),
+    onProgress: (p) => setSyncStatus(progressText(p)),
+    onOutcome: (outcome) => {
+      if (outcome.leaseBusy) {
+        setSyncStatus("Синхронизация идёт в другой вкладке");
+        return;
+      }
+      if (outcome.permissionLost) {
+        setMountError("permission_lost");
+        setSyncStatus("Нет доступа к каталогу");
+        return;
+      }
+      if (!outcome.result) return;
+      const res = outcome.result;
+      setMountError(null);
+      if (res.errors.length) setMountError(res.errors[0]);
+      setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
+      if (syncChanged(res)) setReloadSignal((v) => v + 1);
+    },
+    onError: (err) => {
+      setMountError(err instanceof Error ? err.message : "sync_failed");
+      setSyncStatus(null);
+    },
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -147,7 +193,14 @@ export default function ProjectPage({ ctx, projectId, onBack }: { ctx: PluginHos
           <button role="tab" aria-selected={tab === "instructions"} className={tab === "instructions" ? "on" : ""} onClick={() => setTab("instructions")}>Инструкции</button>
           <button role="tab" aria-selected={tab === "memory"} className={tab === "memory" ? "on" : ""} onClick={() => setTab("memory")}>Память <span className="prj-badge">{project.factCount}</span></button>
         </div>
-        {tab === "files" && <FilesTab ctx={ctx} project={project} limits={limits} onProject={setProject} onFileCount={setFileCount} />}
+        {tab === "files" && (
+          <FilesTab
+            ctx={ctx} project={project} limits={limits} onProject={setProject} onFileCount={setFileCount}
+            syncStatus={syncStatus} mountError={mountError} reloadSignal={reloadSignal}
+            onSyncStatus={setSyncStatus} onMountError={setMountError}
+            onSyncTriggered={sync.triggerNow} onSyncAbort={sync.abort}
+          />
+        )}
         {tab === "instructions" && <InstructionsTab ctx={ctx} project={project} onProject={setProject} />}
         {tab === "memory" && <MemoryTab ctx={ctx} project={project} onProject={setProject} />}
       </section>
@@ -383,14 +436,20 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
   );
 }
 
-function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: PluginHostContext; project: Project; limits: Limits; onProject: (p: Project) => void; onFileCount: (n: number) => void }) {
+function FilesTab({
+  ctx, project, limits, onProject, onFileCount, syncStatus, mountError, reloadSignal,
+  onSyncStatus, onMountError, onSyncTriggered, onSyncAbort,
+}: {
+  ctx: PluginHostContext; project: Project; limits: Limits; onProject: (p: Project) => void; onFileCount: (n: number) => void;
+  syncStatus: string | null; mountError: string | null; reloadSignal: number;
+  onSyncStatus: (status: string | null) => void; onMountError: (error: string | null) => void;
+  onSyncTriggered: () => void; onSyncAbort: () => void;
+}) {
   const [reload, setReload] = useState(0);
   const [hidden, setHidden] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [mountOpen, setMountOpen] = useState(false);
-  const [mountError, setMountError] = useState<string | null>(null);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [viewing, setViewing] = useState<ChatAttachment | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const supportsFs = typeof window !== "undefined" && "showDirectoryPicker" in window;
@@ -398,20 +457,17 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
   const mounted = project.mount.status !== "none";
 
   async function syncNow() {
-    setMountError(null);
-    setSyncStatus("Синхронизация…");
+    onMountError(null);
     try {
       const handle = await loadHandle(project.id);
       if (!handle) throw new Error("handle_missing");
       const mode = project.mount.mode === "full_access" ? "readwrite" : "read";
       if (!(await ensurePermission(handle, mode, true))) throw new Error("permission_lost");
-      const res = await syncDirectory(ctx, project.id, handle, project.mount.mode);
-      if (res.errors.length) setMountError(res.errors[0]);
-      setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
-      if (syncChanged(res)) setReload((v) => v + 1);
+      onSyncStatus("Синхронизация…");
+      onSyncTriggered();
     } catch (e) {
-      setMountError(e instanceof Error ? e.message : "sync_failed");
-      setSyncStatus(null);
+      onMountError(e instanceof Error ? e.message : "sync_failed");
+      onSyncStatus(null);
     }
   }
 
@@ -461,50 +517,24 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
     URL.revokeObjectURL(url);
   }
 
-  useEffect(() => {
-    if (project.mount.status !== "active") return;
-    let alive = true;
-    const mode = project.mount.mode === "full_access" ? "readwrite" : "read";
-    const run = async () => {
-      if (!alive) return;
-      const handle = await loadHandle(project.id).catch(() => null);
-      if (!handle || !(await ensurePermission(handle, mode, false))) return;
-      const clientId = localStorage.getItem("prj-sync-client") ?? crypto.randomUUID();
-      localStorage.setItem("prj-sync-client", clientId);
-      try {
-        await pluginCall(ctx, "PUT", `/projects/${project.id}/mount`, {
-          clientId, mode: project.mount.mode, confirmFullAccess: project.mount.mode === "full_access",
-        });
-      } catch { /* lease renewal is best-effort; sync still retries next tick */ }
-      const res = await syncDirectory(ctx, project.id, handle, project.mount.mode, (s) => { if (alive) setSyncStatus(s); });
-      if (!alive) return;
-      if (res.errors.length) setMountError(res.errors[0]);
-      setSyncStatus(`Загружено ${res.uploaded}, скачано ${res.downloaded}, конфликтов ${res.conflicts}`);
-      if (syncChanged(res)) setReload((v) => v + 1);
-    };
-    void run();
-    const timer = window.setInterval(() => { void run(); }, 45000);
-    const onFocus = () => { void run(); };
-    window.addEventListener("focus", onFocus);
-    return () => { alive = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
-  }, [ctx.apiFetch, project.id, project.mount.status, project.mount.mode]);
-
   async function stopMount() {
     try {
+      onSyncAbort();
       await pluginCall(ctx, "DELETE", `/projects/${project.id}/mount`);
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
       setReload((v) => v + 1);
-    } catch (e) { setMountError(e instanceof ApiError ? e.code : "unmount_failed"); }
+    } catch (e) { onMountError(e instanceof ApiError ? e.code : "unmount_failed"); }
   }
 
   async function switchMode() {
     const next = project.mount.mode === "full_access" ? "read_only" : "full_access";
     if (next === "full_access" && !window.confirm("Агент сможет изменять, переименовывать, перемещать и удалять файлы на вашем компьютере. Продолжить?")) return;
     try {
+      onSyncAbort();
       await pluginCall(ctx, "PATCH", `/projects/${project.id}/mount/mode`, { mode: next, confirmFullAccess: next === "full_access" });
       onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`));
       setReload((v) => v + 1);
-    } catch (e) { setMountError(e instanceof ApiError ? e.code : "mode_failed"); }
+    } catch (e) { onMountError(e instanceof ApiError ? e.code : "mode_failed"); }
   }
 
   function attachmentFor(item: FileTreeItem): ChatAttachment {
@@ -529,7 +559,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
             <Button size="sm" onClick={() => fileInput.current?.click()}><Icon name="upload" size={14} />Загрузить</Button>
             {supportsFs ? (
               <span title={!limits.mountingEnabled ? "Монтирование отключено администратором" : undefined}>
-                <Button size="sm" disabled={!limits.mountingEnabled} onClick={() => { setMountError(null); setMountOpen(true); }}>
+                <Button size="sm" disabled={!limits.mountingEnabled} onClick={() => { onMountError(null); setMountOpen(true); }}>
                   <Icon name="plug" size={14} />Подключить папку
                 </Button>
               </span>
@@ -545,7 +575,7 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
       {error && <p className="prj-error prj-pad">{error}</p>}
       <FileTree
         load={loadLevel}
-        reloadKey={`${reload}|${hidden}|${query}`}
+        reloadKey={`${reload}|${reloadSignal}|${hidden}|${query}`}
         empty={<div className="prj-pad prj-muted">Загрузите файлы или подключите папку с компьютера, чтобы агент работал с ними во всех темах проекта</div>}
         actions={(item) => {
           if (item.isDir) return null;
@@ -581,7 +611,12 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
           onClose={() => setViewing(null)}
         />
       )}
-      {mountOpen && <MountModal ctx={ctx} project={project} fullAccessEnabled={limits.fullAccessEnabled} onClose={() => setMountOpen(false)} onStarted={async () => { setMountOpen(false); onProject(await pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)); setReload((v) => v + 1); }} />}
+      {mountOpen && <MountModal ctx={ctx} project={project} fullAccessEnabled={limits.fullAccessEnabled} onClose={() => setMountOpen(false)} onStarted={() => {
+        setMountOpen(false);
+        void pluginCall<Project>(ctx, "GET", `/projects/${project.id}`)
+          .then((p) => { onProject(p); setReload((v) => v + 1); })
+          .catch((e) => onMountError(e instanceof ApiError ? e.code : "mount_failed"));
+      }} />}
     </div>
   );
 }
@@ -589,6 +624,18 @@ function FilesTab({ ctx, project, limits, onProject, onFileCount }: { ctx: Plugi
 /** A periodic sync with nothing new must not remount the file tree: that would flash the list. */
 function syncChanged(res: SyncResult): boolean {
   return res.uploaded + res.downloaded + res.conflicts + res.deleted > 0;
+}
+
+function progressText(p: SyncProgress): string {
+  const total = p.total !== undefined ? ` из ${p.total}` : "";
+  switch (p.phase) {
+    case "scan": return `Сканирование файлов… ${p.done}`;
+    case "remote": return `Список файлов проекта… ${p.done}`;
+    case "changes": return "Проверка изменений…";
+    case "upload": return `Синхронизация: загрузка ${p.done}${total}`;
+    case "download": return `Синхронизация: скачивание ${p.done}${total}`;
+    case "delete": return `Синхронизация: удаление ${p.done}${total}`;
+  }
 }
 
 function MountBanner({ mount, limits, onStop, onSync, onSwitchMode, syncStatus, error }: {
@@ -623,6 +670,7 @@ function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const pendingHandle = useRef<DirHandle | null>(null);
 
   useEffect(() => {
     if (!fullAccessEnabled) {
@@ -638,13 +686,16 @@ function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
       const picker = (window as unknown as { showDirectoryPicker?: (opts?: { mode?: string }) => Promise<unknown> }).showDirectoryPicker;
       if (!picker) throw new Error("fs_unsupported");
       const handle = await picker({ mode: mode === "full_access" ? "readwrite" : "read" }) as DirHandle;
+      pendingHandle.current = handle;
       const clientId = localStorage.getItem("prj-sync-client") ?? crypto.randomUUID();
       localStorage.setItem("prj-sync-client", clientId);
       await pluginCall(ctx, "PUT", `/projects/${project.id}/mount`, {
         clientId, mode, confirmFullAccess: mode === "full_access" ? confirm : false,
       });
       await saveHandle(project.id, handle);
-      await syncDirectory(ctx, project.id, handle, mode);
+      pendingHandle.current = null;
+      // The modal closes now; the scheduled background sync shows progress and
+      // keeps the page responsive even for a very large directory.
       onStarted();
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
@@ -663,6 +714,10 @@ function MountModal({ ctx, project, fullAccessEnabled, onClose, onStarted }: {
     localStorage.setItem("prj-sync-client", clientId);
     try {
       await pluginCall(ctx, "PUT", `/projects/${project.id}/mount`, { clientId, mode, keepBothOnConflict: true, confirmFullAccess: mode === "full_access" ? confirm : false });
+      if (pendingHandle.current) {
+        await saveHandle(project.id, pendingHandle.current);
+        pendingHandle.current = null;
+      }
       onStarted();
     } catch (e) { setError(e instanceof ApiError ? e.code : "mount_failed"); }
     finally { setBusy(false); }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -36,9 +37,12 @@ func (s *Server) mcpToolCall(ctx context.Context, c *CoreClaims, name string, ra
 			return "", -32602, errors.New("invalid arguments")
 		}
 	}
-	pid, err := uuid.Parse(in.ProjectID)
+	pid, err := resolveMCPProject(in.ProjectID, c.Project)
 	if err != nil {
-		return "", -32602, errors.New("projectId is required")
+		return "", -32602, err
+	}
+	if c.Conv != "" {
+		in.ConversationID = c.Conv
 	}
 	var one int
 	if err := s.pool.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND user_id = $2`, pid, uid).Scan(&one); err != nil {
@@ -67,6 +71,38 @@ func (s *Server) mcpToolCall(ctx context.Context, c *CoreClaims, name string, ra
 	default:
 		return "", -32601, fmt.Errorf("unknown tool %s", name)
 	}
+}
+
+// resolveMCPProject resolves the project of a tool call: the topic project
+// from the signed token is authoritative when present, while an explicit
+// projectId is required only outside a project topic.
+func resolveMCPProject(inID, claimProject string) (uuid.UUID, error) {
+	inID = strings.TrimSpace(inID)
+	claimProject = strings.TrimSpace(claimProject)
+	if claimProject != "" {
+		cp, err := uuid.Parse(claimProject)
+		if err != nil {
+			return uuid.Nil, errors.New("projectId is required")
+		}
+		if inID != "" {
+			ip, err := uuid.Parse(inID)
+			if err != nil {
+				return uuid.Nil, errors.New("invalid projectId")
+			}
+			if ip != cp {
+				return uuid.Nil, errors.New("projectId must be the current topic project")
+			}
+		}
+		return cp, nil
+	}
+	if inID == "" {
+		return uuid.Nil, errors.New("projectId is required")
+	}
+	pid, err := uuid.Parse(inID)
+	if err != nil {
+		return uuid.Nil, errors.New("invalid projectId")
+	}
+	return pid, nil
 }
 
 func marshalMCP(v any) (string, int, error) {

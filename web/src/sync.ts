@@ -13,6 +13,8 @@ export interface DirHandle {
 const DB_NAME = "nabu-projects-sync";
 const STORE_HANDLES = "handles";
 const STORE_SNAPSHOTS = "snapshots";
+const REMOTE_CONCURRENCY = 6;
+const SNAPSHOT_INTERVAL_MS = 1500;
 
 interface SnapshotFile {
   revisionId?: string;
@@ -73,6 +75,18 @@ export async function ensurePermission(handle: DirHandle, mode: "read" | "readwr
   return (await handle.requestPermission({ mode })) === "granted";
 }
 
+export class SyncAbortError extends Error {
+  constructor() {
+    super("sync cancelled");
+    this.name = "AbortError";
+  }
+}
+
+export function isSyncAbort(e: unknown): boolean {
+  return e instanceof SyncAbortError || (e instanceof DOMException && e.name === "AbortError") ||
+    (e instanceof Error && e.name === "AbortError");
+}
+
 export interface SyncResult {
   uploaded: number;
   downloaded: number;
@@ -83,14 +97,77 @@ export interface SyncResult {
   cursor?: string;
 }
 
-async function scanLocal(dir: DirHandle, prefix = "", out = new Map<string, File>()): Promise<Map<string, File>> {
+export interface SyncProgress {
+  phase: "scan" | "remote" | "changes" | "upload" | "download" | "delete";
+  done: number;
+  total?: number;
+  path?: string;
+}
+
+export interface SyncOptions {
+  signal?: AbortSignal;
+  onStatus?: (status: string) => void;
+  onProgress?: (progress: SyncProgress) => void;
+}
+
+function abortIfNeeded(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new SyncAbortError();
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+/** Yield to the event loop regularly so scanning a huge directory keeps the UI responsive. */
+function createYieldGate(signal?: AbortSignal): () => Promise<void> {
+  let steps = 0;
+  let last = nowMs();
+  return async () => {
+    abortIfNeeded(signal);
+    steps++;
+    const current = nowMs();
+    if (steps % 64 === 0 || current - last >= 16) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      abortIfNeeded(signal);
+      steps = 0;
+      last = nowMs();
+    }
+  };
+}
+
+function progressReporter(onProgress?: (progress: SyncProgress) => void): (progress: SyncProgress, force?: boolean) => void {
+  let lastAt = 0;
+  let lastDone = -1;
+  let lastPhase = "";
+  return (progress, force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!force && progress.phase === lastPhase && now - lastAt < 80 && Math.abs(progress.done - lastDone) < 32) return;
+    lastAt = now;
+    lastDone = progress.done;
+    lastPhase = progress.phase;
+    onProgress(progress);
+  };
+}
+
+async function scanLocal(
+  dir: DirHandle,
+  prefix: string,
+  out: Map<string, File>,
+  gate: () => Promise<void>,
+  signal: AbortSignal | undefined,
+  onScan: (count: number, path: string) => void,
+): Promise<Map<string, File>> {
   for await (const entry of dir.values()) {
+    abortIfNeeded(signal);
+    await gate();
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.kind === "directory") {
-      await scanLocal(entry as unknown as DirHandle, path, out);
+      await scanLocal(entry as unknown as DirHandle, path, out, gate, signal, onScan);
     } else if (entry.kind === "file" && entry.getFile) {
       try {
         out.set(path, await entry.getFile());
+        onScan(out.size, path);
       } catch {
         // Inaccessible file: skip it, the rest of the directory keeps syncing.
       }
@@ -99,18 +176,63 @@ async function scanLocal(dir: DirHandle, prefix = "", out = new Map<string, File
   return out;
 }
 
-async function listRemote(ctx: PluginHostContext, projectId: string, path = ""): Promise<Map<string, FileEntry>> {
+async function listRemote(
+  ctx: PluginHostContext,
+  projectId: string,
+  signal: AbortSignal | undefined,
+  gate: () => Promise<void>,
+  onProgress: (progress: SyncProgress, force?: boolean) => void,
+): Promise<Map<string, FileEntry>> {
   const out = new Map<string, FileEntry>();
-  const params = new URLSearchParams({ path, showHidden: "true" });
-  const page = await call<TreePage>(ctx, "GET", `${CORE_FILES}/${projectId}/tree?${params}`);
-  for (const item of page.items) {
-    if (item.isDir) {
-      for (const [k, v] of await listRemote(ctx, projectId, item.path)) out.set(k, v);
-    } else {
-      out.set(item.path, item);
+  const queued = new Set<string>([""]);
+  let level = [""];
+  while (level.length > 0) {
+    abortIfNeeded(signal);
+    await gate();
+    const dirs = level;
+    level = [];
+    for (let start = 0; start < dirs.length; start += REMOTE_CONCURRENCY) {
+      abortIfNeeded(signal);
+      const chunk = dirs.slice(start, start + REMOTE_CONCURRENCY);
+      const pages = await Promise.all(chunk.map(async (dir) => {
+        abortIfNeeded(signal);
+        const params = new URLSearchParams({ path: dir, showHidden: "true" });
+        return call<TreePage>(ctx, "GET", `${CORE_FILES}/${projectId}/tree?${params}`, undefined, undefined, signal);
+      }));
+      for (const page of pages) {
+        for (const item of page.items) {
+          if (item.isDir) {
+            if (item.path && !queued.has(item.path)) {
+              queued.add(item.path);
+              level.push(item.path);
+            }
+          } else {
+            out.set(item.path, item);
+          }
+        }
+      }
+      await gate();
+      onProgress({ phase: "remote", done: out.size }, true);
     }
   }
   return out;
+}
+
+async function fetchChanges(ctx: PluginHostContext, projectId: string, cursor: string, signal: AbortSignal | undefined): Promise<ChangesPage> {
+  const items: FileEntry[] = [];
+  let current = cursor;
+  for (let page = 0; page < 100; page++) {
+    abortIfNeeded(signal);
+    const params = new URLSearchParams({ cursor: current });
+    const res = await call<ChangesPage>(ctx, "GET", `${CORE_FILES}/${projectId}/changes?${params}`, undefined, undefined, signal);
+    items.push(...res.items);
+    if (res.items.length < 500 || res.cursor === current) {
+      current = res.cursor || current;
+      break;
+    }
+    current = res.cursor;
+  }
+  return { items, cursor: current };
 }
 
 function conflictPath(path: string, taken: Set<string>): string {
@@ -131,14 +253,19 @@ function conflictPath(path: string, taken: Set<string>): string {
   return candidate;
 }
 
-async function writeLocal(root: DirHandle, path: string, blob: Blob): Promise<void> {
+async function writeLocal(root: DirHandle, path: string, blob: Blob): Promise<File | null> {
   const parts = path.split("/");
   let dir = root;
   for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
-  const file = await dir.getFileHandle(parts[parts.length - 1], { create: true });
-  const writable = await file.createWritable();
+  const handle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+  const writable = await handle.createWritable();
   await writable.write(blob);
   await writable.close();
+  try {
+    return await handle.getFile();
+  } catch {
+    return null;
+  }
 }
 
 async function removeLocal(root: DirHandle, path: string): Promise<void> {
@@ -148,132 +275,216 @@ async function removeLocal(root: DirHandle, path: string): Promise<void> {
   if (dir.removeEntry) await dir.removeEntry(parts[parts.length - 1]);
 }
 
-async function uploadFile(ctx: PluginHostContext, projectId: string, path: string, file: File | Blob, baseRevision?: string): Promise<Response> {
+async function uploadFile(ctx: PluginHostContext, projectId: string, path: string, file: File | Blob, baseRevision?: string, signal?: AbortSignal): Promise<Response> {
   const params = new URLSearchParams({ path, source: "sync" });
   if (baseRevision) params.set("baseRevision", baseRevision);
   return ctx.apiFetch(`${CORE_FILES}/${projectId}/content?${params}`, {
-    method: "PUT", body: file, headers: { "Content-Type": "application/octet-stream" },
+    method: "PUT", body: file, headers: { "Content-Type": "application/octet-stream" }, signal,
   });
 }
 
-export async function syncDirectory(ctx: PluginHostContext, projectId: string, handle: DirHandle, mode: "read_only" | "full_access", onStatus?: (status: string) => void): Promise<SyncResult> {
+export async function syncDirectory(
+  ctx: PluginHostContext,
+  projectId: string,
+  handle: DirHandle,
+  mode: "read_only" | "full_access",
+  options?: SyncOptions | ((status: string) => void),
+): Promise<SyncResult> {
+  const opts: SyncOptions = typeof options === "function" ? { onStatus: options } : (options ?? {});
+  const { signal, onStatus } = opts;
+  const progress = progressReporter(opts.onProgress);
   const res: SyncResult = { uploaded: 0, downloaded: 0, conflicts: 0, deleted: 0, skipped: 0, errors: [] };
+  abortIfNeeded(signal);
   const granted = await ensurePermission(handle, mode === "full_access" ? "readwrite" : "read", false);
   if (!granted) {
     res.errors.push("permission_lost");
     return res;
   }
-  onStatus?.("Синхронизация…");
+  onStatus?.("Сканирование файлов…");
   const snapshot = (await loadSnapshot(projectId)) ?? { files: {} };
-  const next: Snapshot = { cursor: snapshot.cursor, files: { ...snapshot.files } };
-  const local = await scanLocal(handle);
-  const remote = await listRemote(ctx, projectId);
-  const taken = new Set<string>([...local.keys(), ...remote.keys()]);
-  let changes: ChangesPage = { items: [], cursor: snapshot.cursor ?? "" };
+  const baseCursor = snapshot.cursor ?? "";
+  const next: Snapshot = { cursor: baseCursor, files: { ...snapshot.files } };
+  const gate = createYieldGate(signal);
+  const local = await scanLocal(handle, "", new Map(), gate, signal, (done, path) => progress({ phase: "scan", done, path }));
+  abortIfNeeded(signal);
+  onStatus?.("Список файлов проекта…");
+  const remote = await listRemote(ctx, projectId, signal, gate, progress);
+  abortIfNeeded(signal);
+  onStatus?.("Проверка изменений…");
+  let changes: ChangesPage = { items: [], cursor: baseCursor };
   try {
-    changes = await call<ChangesPage>(ctx, "GET", `${CORE_FILES}/${projectId}/changes?cursor=${encodeURIComponent(snapshot.cursor ?? "")}`);
-    if (changes.cursor) next.cursor = changes.cursor;
-  } catch { /* the tree still gives the current state */ }
-  const tombstones = new Set(changes.items.filter((c) => c.deleted).map((c) => c.path));
-
-  for (const [path, file] of local) {
-    const prev = snapshot.files[path];
-    const remoteEntry = remote.get(path);
-    const localUnchanged = Boolean(prev && prev.size === file.size && prev.lastModified === file.lastModified);
-    if (remoteEntry && !localUnchanged && prev?.revisionId === remoteEntry.currentRevisionId) {
-      res.skipped++;
-      next.files[path] = { revisionId: remoteEntry.currentRevisionId, size: file.size, lastModified: file.lastModified };
-      continue;
-    }
-    if (remoteEntry && localUnchanged && prev?.revisionId === remoteEntry.currentRevisionId) {
-      res.skipped++;
-      next.files[path] = { revisionId: remoteEntry.currentRevisionId, size: file.size, lastModified: file.lastModified };
-      continue;
-    }
-    if (!remoteEntry && (tombstones.has(path) || (prev?.revisionId && localUnchanged))) {
-      await removeLocal(handle, path).catch(() => undefined);
-      delete next.files[path];
-      res.deleted++;
-      continue;
-    }
-    try {
-      const response = await uploadFile(ctx, projectId, path, file, prev?.revisionId);
-      if (response.status === 409) {
-        res.conflicts++;
-        const copyPath = conflictPath(path, taken);
-        const copy = await uploadFile(ctx, projectId, copyPath, file);
-        if (copy.ok) {
-          const data = await copy.json().catch(() => null);
-          res.uploaded++;
-          next.files[copyPath] = { revisionId: data?.currentRevisionId, size: file.size, lastModified: file.lastModified };
-        } else {
-          res.errors.push(`${path}: ${copy.status}`);
-        }
-      } else if (response.ok) {
-        const data = await response.json().catch(() => null);
-        res.uploaded++;
-        next.files[path] = { revisionId: data?.currentRevisionId, size: file.size, lastModified: file.lastModified };
-      } else if (response.status === 403) {
-        res.skipped++;
-      } else {
-        res.errors.push(`${path}: ${response.status}`);
-      }
-    } catch (e) {
-      res.errors.push(`${path}: ${e instanceof Error ? e.message : "upload_failed"}`);
-    }
+    changes = await fetchChanges(ctx, projectId, baseCursor, signal);
+  } catch (e) {
+    if (isSyncAbort(e)) throw e;
+    /* the tree still gives the current state */
   }
-
-  for (const [path, entry] of remote) {
-    const prev = snapshot.files[path];
-    const localFile = local.get(path);
-    if (localFile) {
-      if (prev?.revisionId !== entry.currentRevisionId) {
-        const localUnchanged = Boolean(prev && prev.size === localFile.size && prev.lastModified === localFile.lastModified);
-        if (localUnchanged || !prev) {
-          try {
-            const response = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?path=${encodeURIComponent(path)}`);
-            if (response.ok) {
-              await writeLocal(handle, path, await response.blob());
-              res.downloaded++;
-              next.files[path] = { revisionId: entry.currentRevisionId, size: localFile.size, lastModified: localFile.lastModified };
-            }
-          } catch (e) {
-            res.errors.push(`${path}: ${e instanceof Error ? e.message : "download_failed"}`);
-          }
-        }
+  const tombstones = new Set(changes.items.filter((c) => c.deleted).map((c) => c.path));
+  const taken = new Set<string>([...local.keys(), ...remote.keys()]);
+  let lastSave = Date.now();
+  let dirty = false;
+  const persist = async (cursor: string) => {
+    await saveSnapshot(projectId, { cursor, files: { ...next.files } }).catch(() => undefined);
+    lastSave = Date.now();
+    dirty = false;
+  };
+  const maybeSave = async () => {
+    if (dirty && Date.now() - lastSave >= SNAPSHOT_INTERVAL_MS) await persist(baseCursor);
+  };
+  let completed = false;
+  try {
+    const localEntries = [...local.entries()];
+    for (let index = 0; index < localEntries.length; index++) {
+      abortIfNeeded(signal);
+      await gate();
+      const [path, file] = localEntries[index];
+      const prev = snapshot.files[path];
+      const remoteEntry = remote.get(path);
+      const localUnchanged = Boolean(prev && prev.size === file.size && prev.lastModified === file.lastModified);
+      // The server has a newer revision while the local copy is unchanged:
+      // the remote loop downloads it; uploading the old copy would create a
+      // phantom conflict.
+      if (remoteEntry && localUnchanged && prev?.revisionId !== remoteEntry.currentRevisionId) {
+        res.skipped++;
+        progress({ phase: "upload", done: index + 1, total: localEntries.length, path });
+        continue;
       }
-      continue;
-    }
-    if (prev?.revisionId && !tombstones.has(path)) {
+      if (remoteEntry && !localUnchanged && prev?.revisionId === remoteEntry.currentRevisionId) {
+        res.skipped++;
+        next.files[path] = { revisionId: remoteEntry.currentRevisionId, size: file.size, lastModified: file.lastModified };
+        dirty = true;
+        progress({ phase: "upload", done: index + 1, total: localEntries.length, path });
+        continue;
+      }
+      if (remoteEntry && localUnchanged && prev?.revisionId === remoteEntry.currentRevisionId) {
+        res.skipped++;
+        next.files[path] = { revisionId: remoteEntry.currentRevisionId, size: file.size, lastModified: file.lastModified };
+        progress({ phase: "upload", done: index + 1, total: localEntries.length, path });
+        continue;
+      }
+      if (!remoteEntry && (tombstones.has(path) || (prev?.revisionId && localUnchanged))) {
+        abortIfNeeded(signal);
+        await removeLocal(handle, path).catch(() => undefined);
+        delete next.files[path];
+        res.deleted++;
+        dirty = true;
+        progress({ phase: "delete", done: index + 1, total: localEntries.length, path });
+        await maybeSave();
+        continue;
+      }
       try {
-        const params = new URLSearchParams({ path, source: "sync" });
-        if (prev.revisionId) params.set("baseRevision", prev.revisionId);
-        const del = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?${params}`, { method: "DELETE" });
-        if (del.ok || del.status === 404) {
-          res.deleted++;
-          delete next.files[path];
+        const response = await uploadFile(ctx, projectId, path, file, prev?.revisionId, signal);
+        if (response.status === 409) {
+          res.conflicts++;
+          const copyPath = conflictPath(path, taken);
+          const copy = await uploadFile(ctx, projectId, copyPath, file, undefined, signal);
+          if (copy.ok) {
+            const data = await copy.json().catch(() => null);
+            res.uploaded++;
+            next.files[copyPath] = { revisionId: data?.currentRevisionId, size: file.size, lastModified: file.lastModified };
+            dirty = true;
+          } else {
+            res.errors.push(`${path}: ${copy.status}`);
+          }
+        } else if (response.ok) {
+          const data = await response.json().catch(() => null);
+          res.uploaded++;
+          next.files[path] = { revisionId: data?.currentRevisionId, size: file.size, lastModified: file.lastModified };
+          dirty = true;
+        } else if (response.status === 403) {
+          res.skipped++;
         } else {
-          res.errors.push(`${path}: ${del.status}`);
+          res.errors.push(`${path}: ${response.status}`);
         }
       } catch (e) {
-        res.errors.push(`${path}: ${e instanceof Error ? e.message : "delete_failed"}`);
+        if (isSyncAbort(e)) throw e;
+        res.errors.push(`${path}: ${e instanceof Error ? e.message : "upload_failed"}`);
       }
-      continue;
+      progress({ phase: "upload", done: index + 1, total: localEntries.length, path });
+      await maybeSave();
     }
-    try {
-      const response = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?path=${encodeURIComponent(path)}`);
-      if (!response.ok) { res.errors.push(`${path}: ${response.status}`); continue; }
-      await writeLocal(handle, path, await response.blob());
-      res.downloaded++;
-      next.files[path] = { revisionId: entry.currentRevisionId, size: entry.size, lastModified: Date.now() };
-    } catch (e) {
-      res.errors.push(`${path}: ${e instanceof Error ? e.message : "download_failed"}`);
+
+    const remoteEntries = [...remote.entries()];
+    for (let index = 0; index < remoteEntries.length; index++) {
+      abortIfNeeded(signal);
+      await gate();
+      const [path, entry] = remoteEntries[index];
+      const prev = snapshot.files[path];
+      const localFile = local.get(path);
+      if (localFile) {
+        if (prev?.revisionId !== entry.currentRevisionId) {
+          const localUnchanged = Boolean(prev && prev.size === localFile.size && prev.lastModified === localFile.lastModified);
+          if (localUnchanged || !prev) {
+            try {
+              const response = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?path=${encodeURIComponent(path)}`, { signal });
+              if (response.ok) {
+                const written = await writeLocal(handle, path, await response.blob());
+                res.downloaded++;
+                next.files[path] = {
+                  revisionId: entry.currentRevisionId,
+                  size: written?.size ?? entry.size,
+                  lastModified: written?.lastModified ?? Date.now(),
+                };
+                dirty = true;
+              }
+            } catch (e) {
+              if (isSyncAbort(e)) throw e;
+              res.errors.push(`${path}: ${e instanceof Error ? e.message : "download_failed"}`);
+            }
+          }
+        }
+        progress({ phase: "download", done: index + 1, total: remoteEntries.length, path });
+        await maybeSave();
+        continue;
+      }
+      if (prev?.revisionId && !tombstones.has(path)) {
+        try {
+          const params = new URLSearchParams({ path, source: "sync" });
+          if (prev.revisionId) params.set("baseRevision", prev.revisionId);
+          const del = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?${params}`, { method: "DELETE", signal });
+          if (del.ok || del.status === 404) {
+            res.deleted++;
+            delete next.files[path];
+            dirty = true;
+          } else {
+            res.errors.push(`${path}: ${del.status}`);
+          }
+        } catch (e) {
+          if (isSyncAbort(e)) throw e;
+          res.errors.push(`${path}: ${e instanceof Error ? e.message : "delete_failed"}`);
+        }
+        progress({ phase: "delete", done: index + 1, total: remoteEntries.length, path });
+        await maybeSave();
+        continue;
+      }
+      try {
+        const response = await ctx.apiFetch(`${CORE_FILES}/${projectId}/content?path=${encodeURIComponent(path)}`, { signal });
+        if (!response.ok) { res.errors.push(`${path}: ${response.status}`); continue; }
+        const blob = await response.blob();
+        abortIfNeeded(signal);
+        const written = await writeLocal(handle, path, blob);
+        res.downloaded++;
+        next.files[path] = {
+          revisionId: entry.currentRevisionId,
+          size: written?.size ?? entry.size,
+          lastModified: written?.lastModified ?? Date.now(),
+        };
+        dirty = true;
+      } catch (e) {
+        if (isSyncAbort(e)) throw e;
+        res.errors.push(`${path}: ${e instanceof Error ? e.message : "download_failed"}`);
+      }
+      progress({ phase: "download", done: index + 1, total: remoteEntries.length, path });
+      await maybeSave();
     }
+    for (const path of Object.keys(next.files)) {
+      if (!remote.has(path) && !local.has(path)) delete next.files[path];
+    }
+    next.cursor = changes.cursor || next.cursor;
+    res.cursor = next.cursor;
+    completed = true;
+    progress({ phase: "download", done: remoteEntries.length, total: remoteEntries.length }, true);
+    return res;
+  } finally {
+    await persist(completed ? (changes.cursor || next.cursor || baseCursor) : baseCursor);
   }
-  for (const path of Object.keys(next.files)) {
-    if (!remote.has(path) && !local.has(path)) delete next.files[path];
-  }
-  await saveSnapshot(projectId, next);
-  res.cursor = next.cursor;
-  return res;
 }
