@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,67 @@ func TestResolveMCPProject(t *testing.T) {
 	}
 	if _, err := resolveMCPProject("not-a-uuid", ""); err == nil {
 		t.Fatal("invalid projectId accepted")
+	}
+}
+
+// FTR.NAB.PRJ-0001 R18 (qa PRJ-85): every MCP tool declares an object
+// inputSchema; a null schema broke the whole Nabu MCP tool list in the chat.
+func TestMCPToolsDeclareInputSchema(t *testing.T) {
+	s := NewServer(Config{Version: "1.2.0"}, nil)
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.MCPHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var out struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+				Annotations struct {
+					ReadOnlyHint bool `json:"readOnlyHint"`
+				} `json:"annotations"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Result.Tools) != 4 {
+		t.Fatalf("tools = %d", len(out.Result.Tools))
+	}
+	readOnly := map[string]bool{"project_info": true, "project_memory_search": true}
+	required := map[string][]string{
+		"project_memory_add":    {"text"},
+		"project_memory_update": {"factId", "text", "version"},
+	}
+	for _, tool := range out.Result.Tools {
+		if tool.InputSchema == nil || tool.InputSchema["type"] != "object" {
+			t.Fatalf("%s schema = %#v", tool.Name, tool.InputSchema)
+		}
+		if _, ok := tool.InputSchema["properties"].(map[string]any); !ok {
+			t.Fatalf("%s schema has no properties: %#v", tool.Name, tool.InputSchema)
+		}
+		if tool.Annotations.ReadOnlyHint != readOnly[tool.Name] {
+			t.Fatalf("%s readOnlyHint = %v", tool.Name, tool.Annotations.ReadOnlyHint)
+		}
+		wantRequired := required[tool.Name]
+		if wantRequired == nil {
+			continue
+		}
+		raw, _ := json.Marshal(tool.InputSchema["required"])
+		var got []string
+		_ = json.Unmarshal(raw, &got)
+		if len(got) != len(wantRequired) {
+			t.Fatalf("%s required = %v", tool.Name, got)
+		}
+		for i := range wantRequired {
+			if got[i] != wantRequired[i] {
+				t.Fatalf("%s required = %v", tool.Name, got)
+			}
+		}
 	}
 }
 
