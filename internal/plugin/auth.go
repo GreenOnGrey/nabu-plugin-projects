@@ -16,12 +16,13 @@ import (
 
 // CoreClaims are the claims of a token issued by nabu-core for a plugin.
 type CoreClaims struct {
-	Sub   string   `json:"sub"`
-	Aud   string   `json:"aud"`
-	Uid   string   `json:"uid"`
-	Exp   int64    `json:"exp"`
-	Scope []string `json:"scope"`
-	Conv  string   `json:"conv"`
+	Sub     string   `json:"sub"`
+	Aud     string   `json:"aud"`
+	Uid     string   `json:"uid"`
+	Exp     int64    `json:"exp"`
+	Scope   []string `json:"scope"`
+	Conv    string   `json:"conv"`
+	Project string   `json:"prj"`
 }
 
 type jwksCache struct {

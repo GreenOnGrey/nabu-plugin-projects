@@ -42,7 +42,9 @@ func (c Config) Manifest() map[string]any {
 		"mcp":       map[string]any{"url": "/mcp"},
 		"jobKinds":  []map[string]any{{"kind": "projects.stats_snapshot", "timeoutSec": 300, "maxAttempts": 3}},
 		"lifecycle": map[string]any{"userData": true},
-		"agentPrompt": "В темах проектов используй project_info, чтобы увидеть файлы и права, и project_memory_search перед работой с памятью проекта. " +
+		"agentPrompt": "В темах проектов работай в каталоге проекта .projects/<id>/: относительные пути и bash относятся к нему, абсолютные пути /work/... по-прежнему ведут в остальное пространство. " +
+			"Перед созданием или изменением файла сначала вызови project_info без projectId (он вернёт текущий проект темы, права и список файлов) и посмотри существующие файлы проекта: " +
+			"используй точный путь и имя существующего файла, не создавай дубликат с похожим именем. project_memory_search используй перед работой с памятью проекта. " +
 			"Сохраняй устойчивые решения и договорённости через project_memory_add или project_memory_update, не дублируя существующие факты.",
 	}
 }

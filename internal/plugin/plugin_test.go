@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestManifest(t *testing.T) {
@@ -75,6 +77,31 @@ func TestBuildTSQuery(t *testing.T) {
 	}
 	if got := buildTSQuery("   "); got != "" {
 		t.Fatalf("empty query = %q", got)
+	}
+}
+
+// FTR.NAB.PRJ-0001 R15 (qa PRJ-79): project tools resolve the current topic
+// project from the signed token and reject a different explicit projectId.
+func TestResolveMCPProject(t *testing.T) {
+	pid := uuid.New()
+	other := uuid.New()
+	if got, err := resolveMCPProject("", pid.String()); err != nil || got != pid {
+		t.Fatalf("claim project without argument = %v, %v", got, err)
+	}
+	if got, err := resolveMCPProject(pid.String(), pid.String()); err != nil || got != pid {
+		t.Fatalf("matching explicit project = %v, %v", got, err)
+	}
+	if _, err := resolveMCPProject(other.String(), pid.String()); err == nil {
+		t.Fatal("explicit project different from the current topic project accepted")
+	}
+	if got, err := resolveMCPProject(pid.String(), ""); err != nil || got != pid {
+		t.Fatalf("explicit project outside a topic = %v, %v", got, err)
+	}
+	if _, err := resolveMCPProject("", ""); err == nil {
+		t.Fatal("missing projectId outside a topic accepted")
+	}
+	if _, err := resolveMCPProject("not-a-uuid", ""); err == nil {
+		t.Fatal("invalid projectId accepted")
 	}
 }
 
