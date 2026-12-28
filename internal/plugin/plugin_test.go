@@ -228,7 +228,10 @@ func TestFactValidation(t *testing.T) {
 
 // FTR.NAB.PRJ-0001 tech §6: the plugin keeps its daily statistics job in the core.
 func TestReconcileStatsJob(t *testing.T) {
-	type call struct{ method, path string; body map[string]any }
+	type call struct {
+		method, path string
+		body         map[string]any
+	}
 	run := func(jobs []corePluginJob, wantPost, wantPatch, wantDelete int) []call {
 		t.Helper()
 		var calls []call
