@@ -11,6 +11,62 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// mcpTools lists the MCP tools with the JSON schemas of their arguments.
+// MCP clients require an object inputSchema on every tool; omitting it makes
+// the whole tool list of the Nabu MCP server unusable (FTR.NAB.PRJ-0001 R18,
+// qa PRJ-85).
+func mcpTools() []map[string]any {
+	projectID := map[string]any{
+		"type":        "string",
+		"description": "Project id; defaults to the current topic project",
+	}
+	schema := func(props map[string]any, required ...string) map[string]any {
+		s := map[string]any{"type": "object", "properties": props}
+		if len(required) > 0 {
+			s["required"] = required
+		}
+		return s
+	}
+	readOnly := map[string]any{"readOnlyHint": true}
+	return []map[string]any{
+		{
+			"name":        "project_info",
+			"description": "Show the current project of the topic (projectId is optional and defaults to the topic project), its mount mode and existing files with read-only flags. Call it before creating or editing any project file and reuse the exact existing path and name.",
+			"inputSchema": schema(map[string]any{"projectId": projectID}),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "project_memory_search",
+			"description": "Full-text search of project facts; projectId defaults to the current topic project",
+			"inputSchema": schema(map[string]any{
+				"query":     map[string]any{"type": "string", "description": "Search words; empty returns all facts"},
+				"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+				"offset":    map[string]any{"type": "integer", "minimum": 0, "default": 0},
+				"projectId": projectID,
+			}),
+			"annotations": readOnly,
+		},
+		{
+			"name":        "project_memory_add",
+			"description": "Add a project fact; projectId defaults to the current topic project",
+			"inputSchema": schema(map[string]any{
+				"text":      map[string]any{"type": "string", "minLength": 1, "maxLength": 1000, "description": "The durable fact to remember"},
+				"projectId": projectID,
+			}, "text"),
+		},
+		{
+			"name":        "project_memory_update",
+			"description": "Update a project fact with version check; projectId defaults to the current topic project",
+			"inputSchema": schema(map[string]any{
+				"factId":    map[string]any{"type": "string", "description": "Id of the fact from project_memory_search"},
+				"text":      map[string]any{"type": "string", "minLength": 1, "maxLength": 1000, "description": "The new text of the fact"},
+				"version":   map[string]any{"type": "integer", "description": "Version returned by project_memory_search"},
+				"projectId": projectID,
+			}, "factId", "text", "version"),
+		},
+	}
+}
+
 type mcpArgs struct {
 	ProjectID      string `json:"projectId"`
 	Query          string `json:"query"`

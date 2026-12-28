@@ -280,12 +280,7 @@ func (s *Server) MCPHTTP(w http.ResponseWriter, r *http.Request) {
 			"serverInfo": map[string]any{"name": "projects", "version": s.cfg.Version},
 		}})
 	case "tools/list":
-		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": respID, "result": map[string]any{"tools": []map[string]any{
-			{"name": "project_info", "description": "Show the current project of the topic (projectId is optional and defaults to the topic project), its mount mode and existing files with read-only flags. Call it before creating or editing any project file and reuse the exact existing path and name."},
-			{"name": "project_memory_search", "description": "Full-text search of project facts; projectId defaults to the current topic project"},
-			{"name": "project_memory_add", "description": "Add a project fact; projectId defaults to the current topic project"},
-			{"name": "project_memory_update", "description": "Update a project fact with version check; projectId defaults to the current topic project"},
-		}}})
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": respID, "result": map[string]any{"tools": mcpTools()}})
 	case "tools/call":
 		text, code, err := s.mcpToolCall(r.Context(), claimsFrom(r.Context()), req.Params.Name, req.Params.Arguments)
 		if err != nil {
