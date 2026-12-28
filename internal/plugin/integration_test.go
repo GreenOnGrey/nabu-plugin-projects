@@ -121,7 +121,7 @@ func TestProjectsEndToEndWithPostgres(t *testing.T) {
 	defer jwks.Close()
 	s := NewServer(Config{DatabaseURL: dsn, Version: "1.2.0", CoreURL: core.srv.URL, Secret: "secret", JWKSURL: jwks.URL}, mustPool(t, dsn))
 	// Clean plugin tables so the test is repeatable against a shared test database.
-	for _, table := range []string{"projects"} {
+	for _, table := range []string{"projects", "project_stats_daily"} {
 		if _, err := s.pool.Exec(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("clean %s: %v", table, err)
 		}
@@ -217,6 +217,11 @@ func TestProjectsEndToEndWithPostgres(t *testing.T) {
 	raw = do(http.MethodGet, "/stats?days=30", nil, http.StatusOK)
 	if !strings.Contains(string(raw), "user@example.test") {
 		t.Fatalf("stats users: %s", raw)
+	}
+	do(http.MethodPost, "/internal/v1/jobs/projects.stats_snapshot", map[string]any{}, http.StatusOK)
+	raw = do(http.MethodGet, "/stats?days=30", nil, http.StatusOK)
+	if !strings.Contains(string(raw), `"points":[{"day":`) {
+		t.Fatalf("stats snapshot point is missing: %s", raw)
 	}
 	do(http.MethodDelete, "/projects/"+project.ID.String(), nil, http.StatusNoContent)
 	core.mu.Lock()

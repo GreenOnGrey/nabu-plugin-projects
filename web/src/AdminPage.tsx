@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Loading, Switch } from "@green-on-grey/ui-kit";
+import { Button, DatavizChart, Empty, Loading, Switch } from "@green-on-grey/ui-kit";
 import { ApiError, formatBytes, formatDate, pluginCall, type PluginHostContext, type Settings, type Stats } from "./api";
 
 export default function AdminPage({ ctx }: { ctx: PluginHostContext }) {
@@ -79,9 +79,10 @@ function StatsTab({ ctx }: { ctx: PluginHostContext }) {
 
   useEffect(() => { void load(days); }, [days, load]);
 
-  const maxProjects = Math.max(1, ...(stats?.points.map((p) => p.projectsCount) ?? [1]), stats?.current.projectsCount ?? 0);
-  const maxBytes = Math.max(1, ...(stats?.points.map((p) => p.bytesUsed) ?? [1]), stats?.current.bytesUsed ?? 0);
   const points = stats ? [...stats.points, stats.current] : [];
+  const labels = points.map((p) => dayLabel(p.day));
+  const projectsSeries = [{ name: "Проектов", values: points.map((p) => p.projectsCount) }];
+  const bytesSeries = [{ name: "Занято, МБ", values: points.map((p) => Math.round((p.bytesUsed / 1048576) * 100) / 100) }];
 
   return (
     <section>
@@ -101,24 +102,13 @@ function StatsTab({ ctx }: { ctx: PluginHostContext }) {
           </div>
           <div className="prj-panel">
             <h3>Проекты по дням</h3>
-            <svg viewBox="0 0 860 170" width="100%" height="170" role="img" aria-label="Проекты по дням">
-              <path d="M40 145H840M40 105H840M40 65H840M40 25H840" stroke="var(--border)" strokeWidth="1" />
-              {points.map((p, i) => {
-                const step = points.length > 1 ? 720 / (points.length - 1) : 0;
-                const h = Math.round((p.projectsCount / maxProjects) * 120);
-                return <rect key={p.day} x={50 + i * step} y={145 - h} width={Math.max(4, Math.min(14, step * 0.6 || 14))} height={h} fill="var(--violet)" />;
-              })}
-            </svg>
+            <DatavizChart type="bar" height={220} ariaLabel="Проекты по дням" empty="Данных пока нет"
+              spec={{ yAxis: "Проектов" }} data={{ labels, series: projectsSeries }} />
           </div>
           <div className="prj-panel">
             <h3>Занято файлами проектов</h3>
-            <svg viewBox="0 0 860 170" width="100%" height="170" role="img" aria-label="Занятый объём по дням">
-              <path d="M40 145H840M40 105H840M40 65H840M40 25H840" stroke="var(--border)" strokeWidth="1" />
-              <polyline fill="none" stroke="var(--violet)" strokeWidth="3" points={points.map((p, i) => {
-                const step = points.length > 1 ? 720 / (points.length - 1) : 0;
-                return `${50 + i * step},${145 - Math.round((p.bytesUsed / maxBytes) * 120)}`;
-              }).join(" ")} />
-            </svg>
+            <DatavizChart type="line" height={220} ariaLabel="Занято файлами проектов по дням" empty="Данных пока нет"
+              spec={{ yAxis: "МБ" }} data={{ labels, series: bytesSeries }} />
           </div>
           <div className="prj-panel prj-panel-table">
             <h3>По пользователям</h3>
@@ -139,4 +129,9 @@ function StatsTab({ ctx }: { ctx: PluginHostContext }) {
       )}
     </section>
   );
+}
+
+function dayLabel(day: string): string {
+  const [, month, date] = day.split("-");
+  return month && date ? `${date}.${month}` : day;
 }

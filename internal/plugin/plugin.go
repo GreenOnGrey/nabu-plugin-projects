@@ -31,7 +31,7 @@ func (c Config) Manifest() map[string]any {
 		"id": pluginID, "name": "Projects", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/projects/ui/remoteEntry.js", "uiKit": "1.51.0",
+			"entry": "/plugins/projects/ui/remoteEntry.js", "uiKit": "1.52.0",
 			"chatNav":       []map[string]any{{"key": "projects", "export": "./chat-nav", "labelKey": "nav.projects", "before": "topics"}},
 			"chatContext":   []map[string]any{{"key": "project-context", "export": "./chat-context"}},
 			"chatPage":      true,
@@ -158,6 +158,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("postgres: %w", err)
 	}
 	server := NewServer(cfg, pool)
+	go server.statsJobLoop(ctx)
 	srv := &http.Server{Addr: cfg.Addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

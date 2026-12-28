@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -223,4 +224,68 @@ func TestFactValidation(t *testing.T) {
 	if _, ok := normalizeFactText(" "); ok {
 		t.Fatal("blank fact accepted")
 	}
+}
+
+// FTR.NAB.PRJ-0001 tech §6: the plugin keeps its daily statistics job in the core.
+func TestReconcileStatsJob(t *testing.T) {
+	type call struct {
+		method, path string
+		body         map[string]any
+	}
+	run := func(jobs []corePluginJob, wantPost, wantPatch, wantDelete int) []call {
+		t.Helper()
+		var calls []call
+		active := append([]corePluginJob(nil), jobs...)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			calls = append(calls, call{r.Method, r.URL.Path, body})
+			base := "/internal/v1/plugins/projects/jobs"
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == base:
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": active})
+			case r.Method == http.MethodPost && r.URL.Path == base:
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": uuid.New()})
+			case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, base+"/"):
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, base+"/"):
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		s := NewServer(Config{CoreURL: srv.URL, Secret: "secret"}, nil)
+		s.reconcileStatsJob(context.Background())
+		var post, patch, del int
+		for _, c := range calls[1:] {
+			switch c.method {
+			case http.MethodPost:
+				post++
+				if c.body["kind"] != "projects.stats_snapshot" || c.body["schedule"] != statsSnapshotSchedule {
+					t.Fatalf("create body = %#v", c.body)
+				}
+			case http.MethodPatch:
+				patch++
+			case http.MethodDelete:
+				del++
+			}
+		}
+		if post != wantPost || patch != wantPatch || del != wantDelete {
+			t.Fatalf("posts=%d patches=%d deletes=%d, want %d/%d/%d; calls %#v", post, patch, del, wantPost, wantPatch, wantDelete, calls)
+		}
+		return calls
+	}
+	sched := statsSnapshotSchedule
+	run(nil, 1, 0, 0)
+	run([]corePluginJob{{ID: uuid.New(), Kind: "projects.stats_snapshot", Schedule: &sched, State: "active"}}, 0, 0, 0)
+	calls := run([]corePluginJob{{ID: uuid.New(), Kind: "projects.stats_snapshot", Schedule: &sched, State: "error"}}, 0, 1, 0)
+	if calls[1].body["state"] != "active" {
+		t.Fatalf("activate body = %#v", calls[1].body)
+	}
+	run([]corePluginJob{
+		{ID: uuid.New(), Kind: "projects.stats_snapshot", Schedule: &sched, State: "active"},
+		{ID: uuid.New(), Kind: "projects.stats_snapshot", Schedule: &sched, State: "active"},
+	}, 0, 0, 1)
 }
