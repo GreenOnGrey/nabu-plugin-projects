@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Empty, FileTree, Icon, Loading, Modal, Switch, type FileTreeItem } from "@green-on-grey/ui-kit";
+import { Button, Checkbox, Empty, FileTree, Icon, Loading, Modal, Switch, type FileTreeItem } from "@green-on-grey/ui-kit";
 import { AttachmentPreview, previewIcon, previewKind, type ChatAttachment } from "@green-on-grey/ui-kit/chat";
 import {
   ApiError, CORE_FILES, call, formatDate, pluginCall,
@@ -313,6 +313,7 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Fact | "new" | null>(null);
   const [draft, setDraft] = useState("");
+  const [pinnedDraft, setPinnedDraft] = useState(false);
   const [deleting, setDeleting] = useState<Fact | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -337,14 +338,34 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
     return () => clearTimeout(timer);
   }, [query, load]);
 
+  function openNew() {
+    setDraft("");
+    setPinnedDraft(false);
+    setError(null);
+    setEditing("new");
+  }
+
+  function openEdit(f: Fact) {
+    setDraft(f.text);
+    setPinnedDraft(f.pinned);
+    setError(null);
+    setEditing(f);
+  }
+
   async function saveFact() {
     if (!editing) return;
     setError(null);
     try {
       if (editing === "new") {
-        await pluginCall(ctx, "POST", `/projects/${project.id}/memory`, { text: draft });
+        const created = await pluginCall<Fact>(ctx, "POST", `/projects/${project.id}/memory`, { text: draft });
+        if (pinnedDraft) {
+          await pluginCall(ctx, "PUT", `/projects/${project.id}/memory/${created.id}/pin`);
+        }
       } else {
-        await pluginCall(ctx, "PATCH", `/projects/${project.id}/memory/${editing.id}`, { text: draft, version: editing.version });
+        await pluginCall<Fact>(ctx, "PATCH", `/projects/${project.id}/memory/${editing.id}`, { text: draft, version: editing.version });
+        if (pinnedDraft !== editing.pinned) {
+          await pluginCall(ctx, pinnedDraft ? "PUT" : "DELETE", `/projects/${project.id}/memory/${editing.id}/pin`);
+        }
       }
       setEditing(null);
       await load(query);
@@ -353,13 +374,6 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "save_failed");
     }
-  }
-
-  async function togglePin(f: Fact) {
-    try {
-      await pluginCall(ctx, f.pinned ? "DELETE" : "PUT", `/projects/${project.id}/memory/${f.id}/pin`);
-      await load(query);
-    } catch (e) { setError(e instanceof ApiError ? e.code : "pin_failed"); }
   }
 
   async function removeFact() {
@@ -373,62 +387,65 @@ function MemoryTab({ ctx, project, onProject }: { ctx: PluginHostContext; projec
     } catch (e) { setError(e instanceof ApiError ? e.code : "delete_failed"); }
   }
 
-  const pinned = !searched ? items.filter((f) => f.pinned) : [];
-  const rest = !searched ? items.filter((f) => !f.pinned) : items;
-
   const factRow = (f: Fact) => (
-    <div key={f.id} className={`prj-fact${f.pinned ? " pinned" : ""}`}>
-      <div>{f.text}</div>
-      <div className="prj-fact-meta">
-        {f.pinned && <span className="prj-badge">Закреплён</span>}
-        <span>{f.createdByKind === "agent" ? "Агент" : "Пользователь"}</span>
-        {f.updatedByKind !== f.createdByKind && <span>· изменён {f.updatedByKind === "agent" ? "агентом" : "пользователем"}</span>}
-        <span>· {formatDate(f.updatedAt)}</span>
-        {f.sourceAvailable && f.sourceConversationId ? (
-          <button className="prj-link prj-small" onClick={() => ctx.navigate(`/chat/${f.sourceConversationId}`)}>· тема-источник</button>
-        ) : (
-          <span>· Источник удалён</span>
-        )}
-        <span className="prj-grow" />
-        <button className="prj-link" onClick={() => void togglePin(f)}>{f.pinned ? "Открепить" : "Закрепить"}</button>
-        <button className="prj-link" onClick={() => { setDraft(f.text); setEditing(f); }}>Изменить</button>
-        <button className="prj-link prj-link-danger" onClick={() => setDeleting(f)}>Удалить</button>
+    <div key={f.id} className="memrow">
+      <div>
+        {f.pinned && <><Icon name="pin" size={14} className="muted" />{" "}</>}
+        {f.text}
+        <div className="small muted">
+          <span>{f.createdByKind === "agent" ? "Агент" : "Пользователь"}</span>
+          {f.updatedByKind !== f.createdByKind && <span> · изменён {f.updatedByKind === "agent" ? "агентом" : "пользователем"}</span>}
+          {f.sourceConversationId && (
+            f.sourceAvailable ? (
+              <> · <button className="textbtn" onClick={() => ctx.navigate(`/chat/${f.sourceConversationId}`)}>тема-источник</button></>
+            ) : (
+              <span> · Источник удалён</span>
+            )
+          )}
+        </div>
       </div>
+      <span className="small muted when">{formatDate(f.updatedAt)}</span>
+      <span className="row" style={{ gap: 4 }}>
+        <button className="iconbtn" aria-label="Изменить" title="Изменить" onClick={() => openEdit(f)}><Icon name="edit" size={16} /></button>
+        <button className="iconbtn" aria-label="Удалить" title="Удалить" onClick={() => setDeleting(f)}><Icon name="trash" size={16} /></button>
+      </span>
     </div>
   );
 
   return (
     <div className="prj-pad prj-memory">
-      <div className="prj-row prj-row-plain prj-memory-tools">
-        <input className="prj-input prj-grow" placeholder="Поиск по фактам проекта" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <Button variant="primary" size="sm" onClick={() => { setDraft(""); setError(null); setEditing("new"); }}>+ Добавить факт</Button>
+      <div className="ctlrow prj-memory-tools">
+        <div className="search">
+          <Icon name="search" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по фактам проекта" aria-label="Поиск по фактам проекта" />
+        </div>
+        {searched && <span className="small muted">Найдено: {total}</span>}
+        <span className="grow" />
+        <Button variant="primary" onClick={openNew}><Icon name="plus" size={15} />Добавить факт</Button>
       </div>
-      {error && <p className="prj-error">{error}</p>}
+      {error && !editing && <p className="prj-error">{error}</p>}
       <div className="prj-memory-body">
         {loading ? <Loading /> : items.length === 0 ? (
-          searched ? (
-            <div className="prj-empty-search"><b>Ничего не найдено</b><Button size="sm" onClick={() => setQuery("")}>Очистить запрос</Button></div>
-          ) : <Empty icon="box" title="В памяти проекта пока нет фактов" />
-        ) : searched ? (
-          <div className="prj-facts">{rest.map(factRow)}</div>
-        ) : (
-          <>
-            {pinned.length > 0 && <><div className="prj-muted prj-small">Закреплённые · {pinned.length} из 20</div><div className="prj-facts">{pinned.map(factRow)}</div></>}
-            {rest.length > 0 && <><div className="prj-muted prj-small">Остальные</div><div className="prj-facts">{rest.map(factRow)}</div></>}
-          </>
-        )}
+          <Empty icon="brain" title={searched ? "Ничего не найдено" : "В памяти проекта пока нет фактов"}>
+            {!searched ? "Агент и вы можете сохранять здесь решения и договорённости, общие для всех тем" : (
+              <div style={{ marginTop: 12 }}><Button size="sm" onClick={() => setQuery("")}>Очистить запрос</Button></div>
+            )}
+          </Empty>
+        ) : items.map(factRow)}
       </div>
-      <div className="prj-muted prj-small prj-memory-total">Всего фактов: {total}</div>
 
       {editing && (
-        <Modal title={editing === "new" ? "Новый факт" : "Изменить факт"} onClose={() => setEditing(null)} footer={<><Button onClick={() => setEditing(null)}>Отмена</Button><Button variant="primary" onClick={() => void saveFact()}>Сохранить</Button></>}>
-          <label className="prj-label">Текст факта</label>
-          <textarea className="prj-textarea" maxLength={1000} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} />
-          <div className="prj-muted prj-small">{draft.length} / 1000</div>
+        <Modal title={editing === "new" ? "Новый факт" : "Изменить факт"} onClose={() => setEditing(null)} footer={<><Button variant="ghost" onClick={() => setEditing(null)}>Отмена</Button><Button variant="primary" disabled={!draft.trim()} onClick={() => void saveFact()}>Сохранить</Button></>}>
+          <textarea className="inp" rows={4} maxLength={1000} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Текст факта" />
+          <div style={{ marginTop: 10 }}>
+            <Checkbox checked={pinnedDraft} onChange={setPinnedDraft} label="Всегда учитывать" />
+          </div>
+          <div className="prj-muted prj-small" style={{ marginTop: 6 }}>{draft.length} / 1000</div>
+          {error && <div className="err-text" style={{ marginTop: 6 }}>{error}</div>}
         </Modal>
       )}
       {deleting && (
-        <Modal title="Удалить факт?" onClose={() => setDeleting(null)} footer={<><Button onClick={() => setDeleting(null)}>Отмена</Button><Button variant="danger" onClick={() => void removeFact()}>Удалить</Button></>}>
+        <Modal title="Удалить факт?" onClose={() => setDeleting(null)} footer={<><Button variant="ghost" onClick={() => setDeleting(null)}>Отмена</Button><Button variant="danger" onClick={() => void removeFact()}>Удалить</Button></>}>
           <p>Факт исчезнет из памяти проекта и поиска агента.</p>
         </Modal>
       )}

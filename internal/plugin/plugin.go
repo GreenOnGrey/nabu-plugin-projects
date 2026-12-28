@@ -31,7 +31,7 @@ func (c Config) Manifest() map[string]any {
 		"id": pluginID, "name": "Projects", "version": v,
 		"apiVersion": "1",
 		"ui": map[string]any{
-			"entry": "/plugins/projects/ui/remoteEntry.js", "uiKit": "1.49.0",
+			"entry": "/plugins/projects/ui/remoteEntry.js", "uiKit": "1.51.0",
 			"chatNav":       []map[string]any{{"key": "projects", "export": "./chat-nav", "labelKey": "nav.projects", "before": "topics"}},
 			"chatContext":   []map[string]any{{"key": "project-context", "export": "./chat-context"}},
 			"chatPage":      true,

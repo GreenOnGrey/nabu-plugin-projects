@@ -82,8 +82,46 @@ func scanFact(row pgx.Row) (*Fact, error) {
 		return nil, err
 	}
 	f.SourceConversationID, f.SourceMessageID = conv, msg
-	f.SourceAvailable = conv == nil
+	// A fact with a source is available until the core confirms that its
+	// conversation was deleted; facts added by the user have no source.
+	f.SourceAvailable = conv != nil
 	return &f, nil
+}
+
+// markSourceAvailability marks a source conversation as unavailable only when
+// the core confirms that it is gone from the project's topics (deleted), so an
+// active or archived chat never shows «Источник удалён» (FTR.NAB.PRJ-0001 R17).
+func (s *Server) markSourceAvailability(ctx context.Context, uid, pid uuid.UUID, facts []Fact) {
+	need := false
+	for i := range facts {
+		if facts[i].SourceConversationID == nil {
+			facts[i].SourceAvailable = false
+			continue
+		}
+		need = true
+	}
+	if !need {
+		return
+	}
+	topics, err := s.coreTopics(ctx, uid, pid)
+	if err != nil {
+		// The core is unreachable: do not claim that a live source is deleted.
+		for i := range facts {
+			if facts[i].SourceConversationID != nil {
+				facts[i].SourceAvailable = true
+			}
+		}
+		return
+	}
+	available := make(map[uuid.UUID]bool, len(topics))
+	for _, t := range topics {
+		available[t.ID] = true
+	}
+	for i := range facts {
+		if id := facts[i].SourceConversationID; id != nil {
+			facts[i].SourceAvailable = available[*id]
+		}
+	}
 }
 
 func (s *Server) registerMemoryRoutes(r chi.Router) {
@@ -172,6 +210,7 @@ func (s *Server) searchFacts(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, *f)
 	}
+	s.markSourceAvailability(r.Context(), uid, pid, items)
 	writeJSON(w, FactPage{Items: items, Total: total, Limit: limit, Offset: offset})
 }
 
@@ -207,7 +246,7 @@ func (s *Server) addFact(w http.ResponseWriter, r *http.Request) {
 	key := factTextKey(text)
 	var existing uuid.UUID
 	if err := tx.QueryRow(r.Context(), `SELECT id FROM project_facts WHERE project_id = $1 AND text_key = $2`, pid, key).Scan(&existing); err == nil {
-		f, _ := s.factByID(r.Context(), pid, existing)
+		f, _ := s.factByID(r.Context(), uid, pid, existing)
 		if f != nil {
 			f.Duplicate = true
 			writeJSONStatus(w, http.StatusCreated, f)
@@ -231,7 +270,7 @@ func (s *Server) addFact(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to save fact")
 		return
 	}
-	f, err := s.factByID(r.Context(), pid, id)
+	f, err := s.factByID(r.Context(), uid, pid, id)
 	if err != nil {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to read fact")
 		return
@@ -239,10 +278,16 @@ func (s *Server) addFact(w http.ResponseWriter, r *http.Request) {
 	writeJSONStatus(w, http.StatusCreated, f)
 }
 
-func (s *Server) factByID(ctx context.Context, projectID, factID uuid.UUID) (*Fact, error) {
-	return scanFact(s.pool.QueryRow(ctx, `SELECT id, project_id, text, version, pinned, created_by_kind, updated_by_kind,
+func (s *Server) factByID(ctx context.Context, uid, projectID, factID uuid.UUID) (*Fact, error) {
+	f, err := scanFact(s.pool.QueryRow(ctx, `SELECT id, project_id, text, version, pinned, created_by_kind, updated_by_kind,
 		source_conversation_id, source_message_id, created_at, updated_at
 		FROM project_facts WHERE id = $1 AND project_id = $2`, factID, projectID))
+	if err != nil {
+		return nil, err
+	}
+	items := []Fact{*f}
+	s.markSourceAvailability(ctx, uid, projectID, items)
+	return &items[0], nil
 }
 
 func (s *Server) updateFact(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +350,7 @@ func (s *Server) updateFact(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to update fact")
 		return
 	}
-	f, _ := s.factByID(r.Context(), pid, fid)
+	f, _ := s.factByID(r.Context(), uid, pid, fid)
 	writeJSON(w, f)
 }
 
@@ -364,6 +409,6 @@ func (s *Server) setPinned(w http.ResponseWriter, r *http.Request, pin bool) {
 		errJSON(w, http.StatusInternalServerError, "internal_error", "failed to update fact")
 		return
 	}
-	f, _ := s.factByID(r.Context(), pid, fid)
+	f, _ := s.factByID(r.Context(), uid, pid, fid)
 	writeJSON(w, f)
 }
